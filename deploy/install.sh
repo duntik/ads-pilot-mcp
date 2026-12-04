@@ -28,6 +28,19 @@ die() { echo -e "\nERROR: $*" >&2; exit 1; }
 [[ -f "$ENV_FILE" ]] || die "$ENV_FILE not found; this installer upgrades an existing mcp-ads setup"
 grep -q '^MCP_PROXY_TOKEN=.\+' "$ENV_FILE" || die "MCP_PROXY_TOKEN missing in $ENV_FILE"
 
+# Keep the tunnel reachable: loopback only when cloudflared runs in this
+# container, otherwise listen on all interfaces (every request still needs
+# the bearer token).
+if ! grep -qE '^MCP_BIND=' "$ENV_FILE"; then
+  if command -v cloudflared >/dev/null 2>&1; then bind=127.0.0.1; else bind=0.0.0.0; fi
+  printf '\n# added by ads-pilot install.sh\nMCP_BIND=%s\n' "$bind" >> "$ENV_FILE"
+  echo "MCP_BIND=$bind written to $ENV_FILE"
+fi
+if ! grep -qE '^ALLOWED_HOSTS=.+' "$ENV_FILE" && ! grep -qiE '^DISABLE_DNS_REBINDING_PROTECTION=true' "$ENV_FILE"; then
+  echo "WARNING: ALLOWED_HOSTS is empty in $ENV_FILE; requests through a tunnel hostname will get 421."
+  echo "         Add e.g. ALLOWED_HOSTS=your-tunnel.example.com and rerun."
+fi
+
 say "Packages"
 need=()
 for p in git curl python3 python3-venv; do dpkg -s "$p" >/dev/null 2>&1 || need+=("$p"); done
