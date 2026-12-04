@@ -89,8 +89,32 @@ def _gsc_rows(svc, site: str, start: date, end: date, dims: list[str], limit: in
                         ctr=float(r.get("ctr", 0)), position=float(r.get("position", 0)))
             rows.append(item)
         if len(batch) < body["rowLimit"] or len(rows) >= limit:
-            return rows
+            return _merge_fragments(rows, dims) if "page" in dims else rows
         start_row += len(batch)
+
+
+def _merge_fragments(rows: list[dict], dims: list[str]) -> list[dict]:
+    """Fold jump-link URLs (page#section, e.g. Elementor's table of contents)
+    into their page. Search Console reports each anchor as its own URL, which
+    made one page look like several pages competing for the same query.
+
+    Clicks are distinct and add up; one search result showing several anchors
+    is one impression, so impressions take the maximum and position the best.
+    """
+    merged: dict[tuple, dict] = {}
+    for r in rows:
+        r = dict(r, page=r["page"].split("#", 1)[0])
+        key = tuple(r[d] for d in dims)
+        m = merged.get(key)
+        if m is None:
+            merged[key] = r
+            continue
+        m["clicks"] += r["clicks"]
+        m["impressions"] = max(m["impressions"], r["impressions"])
+        m["position"] = min(m["position"], r["position"]) if m["position"] and r["position"] else m["position"] or r["position"]
+    for m in merged.values():
+        m["ctr"] = m["clicks"] / m["impressions"] if m["impressions"] else 0.0
+    return list(merged.values())
 
 
 def _site(svc, resolve, site_url: str) -> str:

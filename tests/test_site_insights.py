@@ -165,3 +165,15 @@ def test_tools_route_to_expected_categories():
     assert _category_for_tool("ga4_landing_page_changes", "tools.site_insights") == "ga4_action"
     assert _category_for_tool("report_site_digest", "tools.site_insights") == "reports_action"
     assert date.today()  # keep the import used
+
+
+def test_anchor_urls_fold_into_their_page(gsc):
+    gsc(lambda body: [
+        _row(["driving lessons athy", "/athy/#elementor-toc__heading-anchor-0"], 1, 200, 11.2),
+        _row(["driving lessons athy", "/athy/#elementor-toc__heading-anchor-4"], 1, 190, 11.5),
+        _row(["driving lessons athy", "/athy/"], 0, 150, 16.5),
+    ])
+    res = si.gsc_seo_opportunities()
+    assert res["pages_competing_for_one_query"] == []
+    (row,) = res["page_two_queries"]
+    assert row["page"] == "/athy/" and row["impressions"] == 200 and row["clicks"] == 2 and row["position"] == 11.2
