@@ -22,6 +22,15 @@ self-hosted, single-account setup, with Google Ads writes that actually write.
   (`validate_only`) and return a checksum; nothing changes until a second call
   with the same parameters and that checksum. Every other write accepts
   `validate_only=true` as a free dry run.
+- **Site insights** ([`tools/site_insights.py`](tools/site_insights.py)):
+  Search Console + GA4 + Google Ads joined into answers, not raw tables.
+  `report_site_digest` gives one prioritised fix list; underneath,
+  `gsc_traffic_changes` (pages/queries that gained or lost clicks, with the
+  likely reason), `gsc_seo_opportunities` (page-2 queries, weak titles,
+  competing pages), `gsc_content_decay` (pages that used to bring traffic and
+  fade), `ga4_landing_page_changes` (visits and leads per landing page, pages
+  with visits but no leads), `report_site_ads_vs_organic` and
+  `report_site_connections`.
 - **Working HTTP mode**: [`pilot_http.py`](pilot_http.py) serves the MCP app with
   a bearer token and `/healthz` (upstream's FastAPI mount fails with HTTP 500).
 - **Self-updating deploy**: [`deploy/`](deploy/) installs into a Debian LXC,
@@ -40,6 +49,17 @@ It reuses `/etc/ads-mcp/mcp-ads.env` (`MCP_PROXY_TOKEN`, `MCP_BIND`, `MCP_PORT`,
 `MCP_ADS_ROLE`, `ALLOWED_HOSTS`, `GOOGLE_*`), so the Claude connector keeps
 working unchanged. Logs: `journalctl -u ads-pilot`, updates:
 `journalctl -u ads-pilot-update`.
+
+Connect Analytics and Search Console (enable "Google Analytics Data API",
+"Google Analytics Admin API" and "Google Search Console API" in the Cloud
+project first):
+
+```bash
+pct exec 102 -- /opt/ads-pilot/.venv/bin/python /opt/ads-pilot/deploy/login.py
+```
+
+It stores `GA4_REFRESH_TOKEN` / `GSC_REFRESH_TOKEN` only, so the Google Ads
+sign-in is never touched. Then ask Claude for `report_site_connections`.
 
 Upstream's README follows.
 

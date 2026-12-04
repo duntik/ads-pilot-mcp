@@ -87,6 +87,12 @@ _PREFIX_TO_CATEGORY: list[tuple[str, str]] = [
     ("linkedin_organic_", "organic_social_action"),
     ("tiktok_organic_", "organic_social_action"),
     ("meta_pages_", "organic_social_action"),
+    # ads-pilot site insights live in tools/site_insights.py; route by name.
+    ("gsc_traffic_changes", "gsc_action"),
+    ("gsc_seo_opportunities", "gsc_action"),
+    ("gsc_content_decay", "gsc_action"),
+    ("ga4_landing_page_changes", "ga4_action"),
+    ("report_site_", "reports_action"),
 ]
 
 _CATEGORY_DESCRIPTIONS: dict[str, str] = {

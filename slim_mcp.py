@@ -33,7 +33,7 @@ _CATEGORY_BLURBS: dict[str, str] = {
     "gtm_action": "containers, tags, triggers, variables, versions, publishing",
     "gsc_action": "search analytics, top queries and pages, sitemaps, URL inspection",
     "agency_action": "multi-account audits, budget pacing, wasted spend, weekly reports",
-    "reports_action": "composite cross-platform reports (monthly executive, full SEO, full paid)",
+    "reports_action": "composite cross-platform reports (monthly executive, full SEO, full paid, site digest)",
     "creative_action": "generate ad creative images with AI",
     "openai_ads_action": "ads shown inside ChatGPT",
     "misc_action": "anything that does not fit the categories above",
@@ -76,6 +76,12 @@ CATEGORIES
 {catalogue}
 
 RULES THAT MATTER
+- "How is the site doing / what should I fix / why is traffic down": start with \
+reports_action(action="report_site_digest"). It ranks pages and queries that \
+gained or lost Google traffic, fading content, SEO quick wins and pages with \
+visits but no leads. Drill in with gsc_traffic_changes, gsc_seo_opportunities, \
+gsc_content_decay, ga4_landing_page_changes and report_site_ads_vs_organic. If a \
+source fails, report_site_connections says which sign-in or API to fix.
 - Do not tell the user something is impossible until you have searched for it \
 with list_actions. You can see 12 tools; the platforms are covered in depth. If \
 a first search finds nothing, try a different word before concluding anything.

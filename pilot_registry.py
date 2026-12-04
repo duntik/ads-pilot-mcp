@@ -85,6 +85,19 @@ PILOT_READ_ACTIONS: frozenset[str] = frozenset({
     "gads_gaql_fields",
 })
 
+# Site insights (tools/site_insights.py): Search Console + GA4 + Ads analysis.
+PILOT_SITE_ACTIONS: frozenset[str] = frozenset({
+    "gsc_traffic_changes",
+    "gsc_seo_opportunities",
+    "gsc_content_decay",
+    "ga4_landing_page_changes",
+    "report_site_ads_vs_organic",
+    "report_site_connections",
+    "report_site_digest",
+})
+
+PILOT_READ_ACTIONS = PILOT_READ_ACTIONS | PILOT_SITE_ACTIONS
+
 PILOT_ACTIONS: frozenset[str] = PILOT_WRITE_ACTIONS | PILOT_READ_ACTIONS
 
 # Upstream stubs that were still callable and answered "success" without

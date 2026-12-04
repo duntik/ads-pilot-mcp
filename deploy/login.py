@@ -42,10 +42,16 @@ TOKEN_VARS = {
 }
 DEFAULT_FAMILIES = ["analytics", "search_console"]
 
+# Must be supersets of the scopes the tools send on every token refresh
+# (tools/ga4.py GA4_SCOPES, tools/gsc.py GSC_SCOPES); Google rejects a refresh
+# that asks for anything the user did not grant. tests/test_login_scopes.py
+# keeps them in step.
+_ID = ["openid", "https://www.googleapis.com/auth/userinfo.email"]
 SCOPES = {
-    "ads": "https://www.googleapis.com/auth/adwords",
-    "analytics": "https://www.googleapis.com/auth/analytics.readonly",
-    "search_console": "https://www.googleapis.com/auth/webmasters",
+    "ads": ["https://www.googleapis.com/auth/adwords"],
+    "analytics": ["https://www.googleapis.com/auth/analytics.edit",
+                  "https://www.googleapis.com/auth/analytics.readonly"] + _ID,
+    "search_console": ["https://www.googleapis.com/auth/webmasters"] + _ID,
 }
 
 
@@ -101,7 +107,7 @@ def main() -> int:
     from google_auth_oauthlib.flow import Flow
 
     families = args.only or DEFAULT_FAMILIES
-    scopes = [SCOPES[k] for k in families]
+    scopes = sorted({sc for k in families for sc in SCOPES[k]})
     flow = Flow.from_client_config(
         {"installed": {
             "client_id": client_id,
@@ -119,13 +125,14 @@ def main() -> int:
     print("\n2) The browser will end on an 'unable to connect' page. Copy the full address and paste it here.")
     pasted = input("\nAddress: ").strip()
     os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"  # loopback redirect is plain http by design
+    os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"   # Google may return extra, earlier-granted scopes
     flow.fetch_token(authorization_response=pasted)
     creds = flow.credentials
     if not creds.refresh_token:
         print("Google returned no refresh token; run again (prompt=consent forces one).", file=sys.stderr)
         return 1
     granted = set(creds.granted_scopes or scopes)
-    missing = [k for k in families if SCOPES[k] not in granted]
+    missing = [k for k in families if not set(SCOPES[k]) <= granted]
     saved = {TOKEN_VARS[k]: creds.refresh_token for k in families if k not in missing}
     if not saved:
         print("No access was granted; nothing saved.", file=sys.stderr)
