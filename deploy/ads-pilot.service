@@ -1,0 +1,32 @@
+[Unit]
+Description=ads-pilot MCP server (Google Ads and more for Claude)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=adspilot
+Group=adspilot
+EnvironmentFile=/etc/ads-mcp/mcp-ads.env
+Environment=MCP_ADS_HOME=/var/lib/ads-pilot
+Environment=HOME=/var/lib/ads-pilot
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/ads-pilot
+ExecStart=/opt/ads-pilot/.venv/bin/python /opt/ads-pilot/pilot_http.py
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the service only needs to write its own state directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/ads-pilot
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

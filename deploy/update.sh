@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# ads-pilot auto-update: run by ads-pilot-update.timer every 10 minutes.
+#
+#   1. fetch origin/$BRANCH; stop here if nothing changed
+#   2. check out the new commit, reinstall deps if requirements.txt changed
+#   3. run the offline test suite; on failure go back to the old commit
+#   4. restart the service and wait for /healthz to report the new commit with
+#      every ads-pilot action registered; on failure roll back and restart
+#
+# Safe to run by hand:  /opt/ads-pilot/deploy/update.sh
+set -euo pipefail
+
+# git reset below may rewrite this very file; run from a private copy.
+if [[ "${ADS_PILOT_UPDATE_COPY:-}" != "1" ]]; then
+  tmp="$(mktemp /tmp/ads-pilot-update.XXXXXX)"
+  cp "$0" "$tmp"
+  chmod 700 "$tmp"
+  ADS_PILOT_UPDATE_COPY=1 exec "$tmp" "$@"
+fi
+trap 'rm -f "$0"' EXIT
+
+APP="${ADS_PILOT_DIR:-/opt/ads-pilot}"
+BRANCH="${ADS_PILOT_BRANCH:-main}"
+SERVICE="ads-pilot"
+ENV_FILE="${ADS_PILOT_ENV_FILE:-/etc/ads-mcp/mcp-ads.env}"
+VENV="$APP/.venv"
+
+exec 9>"${ADS_PILOT_LOCK:-/run/ads-pilot-update.lock}"
+flock -n 9 || { echo "another update is running"; exit 0; }
+
+log() { echo "[ads-pilot-update] $*"; }
+
+port="$(grep -E '^MCP_PORT=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'"'"' ' || true)"
+port="${port:-8000}"
+
+cd "$APP"
+git fetch -q origin "$BRANCH"
+old="$(git rev-parse HEAD)"
+new="$(git rev-parse "origin/$BRANCH")"
+if [[ "$old" == "$new" && "${1:-}" != "--force" ]]; then
+  exit 0
+fi
+log "updating ${old:0:7} -> ${new:0:7}"
+
+install_deps() {
+  "$VENV/bin/pip" install -q --disable-pip-version-check -r requirements.txt pytest
+}
+
+healthy() {
+  local want="$1" body
+  for _ in $(seq 1 45); do
+    sleep 2
+    body="$(curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null || true)"
+    [[ -z "$body" ]] && continue
+    if "$VENV/bin/python" - "$want" "$body" <<'PY'
+import json, sys
+want, body = sys.argv[1], json.loads(sys.argv[2])
+ok = body.get("ok") and body.get("commit") == want and body.get("pilot_actions") == body.get("pilot_expected")
+sys.exit(0 if ok else 1)
+PY
+    then
+      return 0
+    fi
+  done
+  return 1
+}
+
+rollback() {
+  log "ROLLBACK to ${old:0:7}: $1"
+  git reset -q --hard "$old"
+  install_deps || true
+  systemctl restart "$SERVICE" || true
+  if healthy "$(git rev-parse --short HEAD)"; then
+    log "rolled back; service healthy on ${old:0:7}"
+  else
+    log "rolled back but service still unhealthy; check: journalctl -u $SERVICE"
+  fi
+  exit 1
+}
+
+git reset -q --hard "$new"
+if ! git diff --quiet "$old" "$new" -- requirements.txt; then
+  log "requirements.txt changed; installing"
+  install_deps || rollback "pip install failed"
+fi
+
+log "running tests"
+if ! "$VENV/bin/python" -m pytest -q -p no:cacheprovider tests >/tmp/ads-pilot-tests.log 2>&1; then
+  tail -20 /tmp/ads-pilot-tests.log
+  rollback "tests failed"
+fi
+
+systemctl restart "$SERVICE"
+if healthy "$(git rev-parse --short HEAD)"; then
+  log "now running ${new:0:7}"
+else
+  journalctl -u "$SERVICE" -n 30 --no-pager || true
+  rollback "service did not become healthy"
+fi

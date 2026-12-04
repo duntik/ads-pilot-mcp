@@ -1,0 +1,8 @@
+[Unit]
+Description=ads-pilot: pull a new version from GitHub, test, restart, roll back on failure
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ads-pilot/deploy/update.sh
