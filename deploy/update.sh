@@ -24,6 +24,8 @@ BRANCH="${ADS_PILOT_BRANCH:-main}"
 SERVICE="ads-pilot"
 ENV_FILE="${ADS_PILOT_ENV_FILE:-/etc/ads-mcp/mcp-ads.env}"
 VENV="$APP/.venv"
+# A commit that failed tests or health is remembered and skipped until main moves on.
+BAD_FILE="${ADS_PILOT_BAD_FILE:-/var/lib/ads-pilot-update/bad-commit}"
 
 exec 9>"${ADS_PILOT_LOCK:-/run/ads-pilot-update.lock}"
 flock -n 9 || { echo "another update is running"; exit 0; }
@@ -39,6 +41,9 @@ old="$(git rev-parse HEAD)"
 new="$(git rev-parse "origin/$BRANCH")"
 if [[ "$old" == "$new" && "${1:-}" != "--force" ]]; then
   exit 0
+fi
+if [[ "${1:-}" != "--force" && -f "$BAD_FILE" && "$(cat "$BAD_FILE")" == "$new" ]]; then
+  exit 0  # already failed once; wait for a newer commit (or run with --force)
 fi
 log "updating ${old:0:7} -> ${new:0:7}"
 
@@ -67,6 +72,7 @@ PY
 
 rollback() {
   log "ROLLBACK to ${old:0:7}: $1"
+  mkdir -p "$(dirname "$BAD_FILE")" && echo "$new" > "$BAD_FILE"
   git reset -q --hard "$old"
   install_deps || true
   systemctl restart "$SERVICE" || true
@@ -93,6 +99,7 @@ fi
 systemctl restart "$SERVICE"
 if healthy "$(git rev-parse --short HEAD)"; then
   log "now running ${new:0:7}"
+  rm -f "$BAD_FILE"
 else
   journalctl -u "$SERVICE" -n 30 --no-pager || true
   rollback "service did not become healthy"
