@@ -958,11 +958,17 @@ def ga4_link_google_ads(
         google_ads_customer_id: Google Ads customer ID (numbers only, e.g. '1234567890').
         property_id: GA4 property ID. Leave blank to use default.
     """
-    require_editor()
+    denied = require_editor("ga4_link_google_ads")
+    if denied:
+        return denied
     try:
         prop = _resolve_property(property_id)
-        cid = google_ads_customer_id.replace("-", "").strip()
-        body = {"customerIds": [cid], "canManageClients": False}
+        cid = str(google_ads_customer_id).replace("-", "").strip()
+        if not cid.isdigit() or len(cid) != 10:
+            return json.dumps({"success": False, "error": "google_ads_customer_id must be 10 digits, e.g. 1234567890"})
+        # GA4 Admin v1beta GoogleAdsLink: customerId is a single string; canManageClients
+        # is output-only. Upstream sent "customerIds": [..] and every call failed with 400.
+        body = {"customerId": cid, "adsPersonalizationEnabled": True}
         resp = _admin_svc().properties().googleAdsLinks().create(parent=prop, body=body).execute()
         return json.dumps({"success": True, "link": resp})
     except Exception as e:
