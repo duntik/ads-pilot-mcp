@@ -2,8 +2,9 @@
 # ads-pilot auto-update: run by ads-pilot-update.timer every 10 minutes.
 #
 #   1. fetch origin/$BRANCH; stop here if nothing changed
-#   2. check out the new commit, reinstall deps if requirements.txt changed
-#   3. run the offline test suite; on failure go back to the old commit
+#   2. check the new commit out in a separate worktree, reinstall deps if
+#      requirements.txt changed, run the offline tests there
+#   3. only then move the live tree, sync the systemd units
 #   4. restart the service and wait for /healthz to report the new commit with
 #      every ads-pilot action registered; on failure roll back and restart
 #
@@ -60,7 +61,7 @@ healthy() {
     if "$VENV/bin/python" - "$want" "$body" <<'PY'
 import json, sys
 want, body = sys.argv[1], json.loads(sys.argv[2])
-ok = body.get("ok") and body.get("commit") == want and body.get("pilot_actions") == body.get("pilot_expected")
+ok = body.get("ok") and body.get("commit") == want and body.get("pilot_ok") is True
 sys.exit(0 if ok else 1)
 PY
     then
@@ -74,6 +75,10 @@ rollback() {
   log "ROLLBACK to ${old:0:7}: $1"
   mkdir -p "$(dirname "$BAD_FILE")" && echo "$new" > "$BAD_FILE"
   git reset -q --hard "$old"
+  for unit in ads-pilot.service ads-pilot-update.service ads-pilot-update.timer; do
+    install -m 644 "deploy/$unit" "/etc/systemd/system/$unit" 2>/dev/null || true
+  done
+  systemctl daemon-reload || true
   install_deps || true
   systemctl restart "$SERVICE" || true
   if healthy "$(git rev-parse --short HEAD)"; then
@@ -84,16 +89,41 @@ rollback() {
   exit 1
 }
 
-git reset -q --hard "$new"
+# Test the new commit in a separate worktree; the live tree is untouched
+# until the tests pass, so a crash-restart meanwhile still runs tested code.
+WT="$(dirname "$BAD_FILE")/wt"
+mkdir -p "$(dirname "$WT")"
+git worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
+git worktree prune
+git worktree add -q --detach "$WT" "$new"
+cleanup_wt() { git -C "$APP" worktree remove --force "$WT" 2>/dev/null || true; }
+
 if ! git diff --quiet "$old" "$new" -- requirements.txt; then
   log "requirements.txt changed; installing"
-  install_deps || rollback "pip install failed"
+  (cd "$WT" && install_deps) || { cleanup_wt; rollback "pip install failed"; }
 fi
 
 log "running tests"
-if ! "$VENV/bin/python" -m pytest -q -p no:cacheprovider tests >/tmp/ads-pilot-tests.log 2>&1; then
+if ! (cd "$WT" && "$VENV/bin/python" -m pytest -q -p no:cacheprovider tests) >/tmp/ads-pilot-tests.log 2>&1; then
   tail -20 /tmp/ads-pilot-tests.log
+  cleanup_wt
   rollback "tests failed"
+fi
+cleanup_wt
+
+git reset -q --hard "$new"
+
+# Keep the systemd units in step with the repository.
+units_changed=0
+for unit in ads-pilot.service ads-pilot-update.service ads-pilot-update.timer; do
+  if ! cmp -s "deploy/$unit" "/etc/systemd/system/$unit"; then
+    install -m 644 "deploy/$unit" "/etc/systemd/system/$unit"
+    units_changed=1
+  fi
+done
+if [[ $units_changed -eq 1 ]]; then
+  log "systemd units changed; reloading"
+  systemctl daemon-reload
 fi
 
 systemctl restart "$SERVICE"

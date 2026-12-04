@@ -1511,7 +1511,9 @@ def _coerce_list_params(tool_obj: Any, params: dict[str, Any]) -> dict[str, Any]
         types = {spec.get("type")} | {
             v.get("type") for v in spec.get("anyOf", []) if isinstance(v, dict)
         }
-        if "array" not in types:
+        if "array" not in types or "string" in types:
+            # A tool that also accepts a plain string parses it itself
+            # (e.g. RSA headlines, where commas are part of the text).
             continue
         text = value.strip()
         if text.startswith("["):

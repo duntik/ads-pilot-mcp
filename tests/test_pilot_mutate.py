@@ -120,7 +120,7 @@ def test_validate_only_sets_flag_and_returns_proposal(client):
 
 def test_remove_campaign_requires_checksum(client):
     first = gp.gads_remove_campaign("777")
-    assert first["status"] == "PROPOSED" and len(first["checksum"]) == 64
+    assert first["status"] == "PROPOSED" and len(first["checksum"].split(".")[1]) == 64
     assert client.service.requests[-1].validate_only is True
 
     bad = gp.gads_remove_campaign("777", validate_only=False, checksum="0" * 64)
@@ -225,3 +225,103 @@ def test_image_asset_sends_bytes(client, monkeypatch):
 
 def test_mask_paths():
     assert gp._mask_paths({"resource_name": "x", "a": {"b": 1, "c": {}}, "d": [1]}) == ["a.b", "a.c", "d"]
+
+
+# --- review fixes -----------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+
+def test_plain_sha256_checksum_is_not_accepted(client):
+    import hashlib
+
+    ops = gp._remove_ops("campaign_operation", "campaigns", ["777"])
+    forged = hashlib.sha256(gp._canonical(CID, gp._substitute(ops, CID), False)).hexdigest()
+    res = gp.gads_remove_campaign("777", validate_only=False, checksum=forged)
+    assert "error" in res and not client.service.requests
+
+
+def test_expired_checksum_is_refused(client, monkeypatch):
+    first = gp.gads_remove_campaign("777")
+    real_time = gp.time.time
+    monkeypatch.setattr(gp.time, "time", lambda: real_time() + gp.CONFIRM_TTL_S + 5)
+    res = gp.gads_remove_campaign("777", validate_only=False, checksum=first["checksum"])
+    assert "expired" in res["error"] and len(client.service.requests) == 1
+
+
+def test_proposal_reports_partial_validation_errors(client, monkeypatch):
+    monkeypatch.setattr(gp, "_partial_errors", lambda c, r: [{"code": "x", "message": "bad"}])
+    ops = [{"campaign_operation": {"update": {
+        "resource_name": "customers/{customer_id}/campaigns/1", "name": "N"}}}]
+    res = gp.gads_mutate(ops, partial_failure=True)
+    assert res["status"] == "INVALID" and "checksum" not in res
+
+
+def test_rsa_paths_only_touch_given_path(client):
+    gp.gads_update_rsa_paths("345", path1="cork")
+    (_, pb), = _ops(client.service.requests[0])
+    assert list(pb.ad_operation.update_mask.paths) == ["responsive_search_ad.path1"]
+    assert "error" in gp.gads_update_rsa_paths("345")
+
+
+def test_update_campaign_end_date_uses_end_date_time(client):
+    res = gp.gads_update_campaign("5", end_date="2027-01-31")
+    assert res["success"], res
+    (_, pb), = _ops(client.service.requests[0])
+    assert pb.campaign_operation.update.end_date_time == "2027-01-31 23:59:59"
+    assert "error" in gp.gads_update_campaign("5", end_date="31/01/2027")
+
+
+def _criterion_rows(*items):
+    return [SimpleNamespace(campaign_criterion=SimpleNamespace(
+        criterion_id=i, type_=SimpleNamespace(name=t), negative=n)) for i, t, n in items]
+
+
+def test_remove_campaign_negative_refuses_location(client, monkeypatch):
+    monkeypatch.setattr(gp, "_search", lambda q, c="": _criterion_rows((1, "KEYWORD", True), (2, "LOCATION", False)))
+    res = gp.gads_remove_campaign_negative_keyword("5", ["1", "2"])
+    assert "Refused" in res["error"] and not client.service.requests
+    monkeypatch.setattr(gp, "_search", lambda q, c="": _criterion_rows((1, "KEYWORD", True)))
+    ok = gp.gads_remove_campaign_negative_keyword("5", ["1"])
+    assert ok["success"]
+
+
+def test_numeric_ids_and_free_text_lists_in_schema():
+    import inspect
+
+    sig = inspect.signature(gp.gads_pause_campaign)
+    assert sig.parameters["campaign_id"].annotation == (str | int)
+    assert gp.gads_pause_campaign.__name__ == "gads_pause_campaign"
+    sig = inspect.signature(gp.gads_update_ad)
+    assert "str" in str(sig.parameters["headlines"].annotation)
+
+
+def test_numeric_id_is_coerced(client):
+    res = gp.gads_pause_campaign(555)
+    assert res["success"]
+
+
+def test_free_text_list_keeps_commas():
+    assert gp._list("Driving Lessons, Cork|Book Today") == ["Driving Lessons, Cork", "Book Today"]
+
+
+def test_bad_input_returns_error_not_exception(client):
+    res = gp.gads_bulk_update_keyword_bids([{"oops": 1}])
+    assert "error" in res
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1/x.png", "http://192.168.55.1/x.jpg",
+                                 "http://169.254.169.254/latest", "file:///etc/passwd"])
+def test_image_fetch_refuses_internal_addresses(url):
+    with pytest.raises(ValueError):
+        gp._fetch_image(url)
+
+
+def test_conversion_goals_refuse_missing_goal(client, monkeypatch):
+    monkeypatch.setattr(gp, "_goal_pairs_for_actions", lambda ids, c="": {("PHONE_CALL_LEAD", "CALL_FROM_ADS")})
+    row = SimpleNamespace(campaign_conversion_goal=SimpleNamespace(
+        resource_name="r", category=SimpleNamespace(name="SUBMIT_LEAD_FORM"),
+        origin=SimpleNamespace(name="WEBSITE"), biddable=True))
+    monkeypatch.setattr(gp, "_search", lambda q, c="": [row])
+    res = gp.gads_set_campaign_conversion_goals("5", ["9"])
+    assert res.get("missing_goals") and not client.service.requests

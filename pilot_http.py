@@ -5,7 +5,8 @@ FastAPI, which does not run the MCP app's lifespan, so every request fails with
 "Task group is not initialized" (HTTP 500). Here the MCP Starlette app *is* the
 ASGI app, wrapped by a tiny middleware that
 
-* answers GET /healthz without auth (used by deploy/update.sh),
+* answers GET /healthz without auth (used by deploy/update.sh; only ok/commit),
+* serves staged media under /media/ without auth (ad platforms fetch it),
 * requires `Authorization: Bearer $MCP_PROXY_TOKEN` on everything else,
 * sets the self-host principal's role from MCP_ADS_ROLE (viewer|editor|admin).
 
@@ -25,10 +26,8 @@ import json
 import os
 import subprocess
 import sys
-import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-_STARTED = time.time()
 
 
 def _commit() -> str:
@@ -56,11 +55,19 @@ def build_app():
     token = os.environ.get("MCP_PROXY_TOKEN", "").strip()
     if not token:
         raise SystemExit("MCP_PROXY_TOKEN is empty: refusing to serve live ad accounts without auth.")
-    expected = f"Bearer {token}".encode()
 
     role = os.environ.get("MCP_ADS_ROLE", "admin").strip().lower() or "admin"
     if role not in ("viewer", "editor", "admin"):
         raise SystemExit(f"MCP_ADS_ROLE must be viewer, editor or admin, got {role!r}")
+
+    # Loopback with any port (local checks, a reverse proxy on the same box);
+    # must be set before mcp_instance is imported.
+    extra = [h for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
+    for host in ("127.0.0.1:*", "localhost:*"):
+        if host not in extra:
+            extra.append(host)
+    os.environ["ALLOWED_HOSTS"] = ",".join(extra)
+
     import credentials_env
 
     type(credentials_env.PRINCIPAL).role = role
@@ -75,29 +82,38 @@ def build_app():
     from pilot_registry import PILOT_ACTIONS
 
     registered = mcp._tool_manager._tools
-    health = {
-        "ok": True,
-        "service": "ads-pilot-mcp",
-        "commit": _commit(),
-        "role": role,
-        "actions": len(registered),
-        "pilot_actions": sum(1 for n in PILOT_ACTIONS if n in registered),
-        "pilot_expected": len(PILOT_ACTIONS),
-    }
+    pilot_ok = all(n in registered for n in PILOT_ACTIONS)
+    health = {"ok": True, "commit": _commit(), "pilot_ok": pilot_ok}
+
+    media_app = None
+    media_dir = os.path.join(os.environ.get("MCP_ADS_HOME") or os.path.expanduser("~/.mcp-ads"), "media")
+    if os.path.isdir(media_dir):
+        from starlette.staticfiles import StaticFiles
+
+        media_app = StaticFiles(directory=media_dir)
 
     async def app(scope, receive, send):
-        if scope["type"] == "http":
-            path = scope.get("path", "")
-            if path in ("/healthz", "/healthz/"):
-                payload = dict(health, uptime_s=int(time.time() - _STARTED))
-                return await _json_response(200, payload)(send)
-            auth = b""
-            for name, value in scope.get("headers", []):
-                if name == b"authorization":
-                    auth = value
-                    break
-            if not hmac.compare_digest(auth, expected):
-                return await _json_response(401, {"error": "unauthorized"})(send)
+        kind = scope["type"]
+        if kind == "lifespan":
+            return await inner(scope, receive, send)
+        if kind != "http":  # no websockets or anything else
+            if kind == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        path = scope.get("path", "")
+        if path in ("/healthz", "/healthz/"):
+            return await _json_response(200, health)(send)
+        if media_app is not None and path.startswith("/media/") and scope.get("method") in ("GET", "HEAD"):
+            sub = dict(scope, path=path[len("/media"):], root_path=scope.get("root_path", "") + "/media")
+            return await media_app(sub, receive, send)
+        auth = b""
+        for name, value in scope.get("headers", []):
+            if name == b"authorization":
+                auth = value
+                break
+        scheme, _, presented = auth.partition(b" ")
+        if scheme.lower() != b"bearer" or not hmac.compare_digest(presented.strip(), token.encode()):
+            return await _json_response(401, {"error": "unauthorized"})(send)
         return await inner(scope, receive, send)
 
     return app

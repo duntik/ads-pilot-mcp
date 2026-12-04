@@ -23,10 +23,17 @@ The propose-and-confirm design is adapted from googleads/google-ads-mcp
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import inspect
+import ipaddress
+import os
+import socket
+import time
 import hmac
 import json
 import re
+import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 from typing import Any, Iterable, Optional
@@ -52,7 +59,36 @@ def _pilot_tool(fn):
         raise RuntimeError(f"{name} is not listed in pilot_registry.PILOT_ACTIONS")
     mcp._tool_manager._tools.pop(name, None)  # upstream stub, if any
     REGISTERED.add(name)
-    return mcp.tool()(fn)
+
+    sig = inspect.signature(fn, eval_str=True)
+    params = []
+    for p in sig.parameters.values():
+        ann = p.annotation
+        if ann is str and (p.name.endswith("_id") or p.name == "customer_id"):
+            ann = str | int  # models often send ids as numbers
+        elif p.name in _FREE_TEXT_LISTS and ann in (list, Optional[list]):
+            # a plain string must reach _list() intact ('a|b' or JSON), not be comma-split
+            ann = list | str if ann is list else Optional[list | str]
+        params.append(p.replace(annotation=ann))
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        for key, value in list(kwargs.items()):
+            if (key.endswith("_id") or key == "customer_id") and isinstance(value, int) and not isinstance(value, bool):
+                kwargs[key] = str(value)
+        try:
+            return fn(*args, **kwargs)
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            return {"error": f"Invalid input: {exc}"}
+        except Exception as exc:  # never surface a raw traceback to the client
+            return _format_exception(exc)
+
+    wrapper.__signature__ = sig.replace(parameters=params)
+    return mcp.tool()(wrapper)
+
+
+# Text lists whose items may contain commas: the dispatcher must not split them.
+_FREE_TEXT_LISTS = {"headlines", "descriptions", "values"}
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +147,11 @@ def _rn(cid: str, collection: str, *parts: str) -> str:
     return f"customers/{cid}/{collection}/" + "~".join(str(p) for p in parts)
 
 
+def _iso_date(value: str) -> str:
+    """Validate 'YYYY-MM-DD' (also stops GAQL injection through date params)."""
+    return date.fromisoformat(str(value).strip()[:10]).isoformat()
+
+
 def _status(value: str) -> str:
     s = str(value).strip().upper()
     if s not in ("ENABLED", "PAUSED"):
@@ -135,6 +176,10 @@ def _substitute(obj: Any, cid: str) -> Any:
     return obj
 
 
+def _snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", str(name)).lower()
+
+
 def _mask_paths(update: dict, prefix: str = "") -> list[str]:
     """Field-mask paths for every field set in an update body.
 
@@ -144,6 +189,7 @@ def _mask_paths(update: dict, prefix: str = "") -> list[str]:
     """
     paths: list[str] = []
     for key, value in update.items():
+        key = _snake(key)  # ParseDict accepts camelCase; masks must be snake_case
         if not prefix and key == "resource_name":
             continue
         path = f"{prefix}{key}"
@@ -182,8 +228,33 @@ def _canonical(cid: str, ops: list[dict], partial_failure: bool) -> bytes:
     ).encode("utf-8")
 
 
-def _checksum(cid: str, ops: list[dict], partial_failure: bool) -> str:
-    return hashlib.sha256(_canonical(cid, ops, partial_failure)).hexdigest()
+# Proposal checksums are HMACs under a server-side secret and expire, so a
+# client cannot compute one itself and skip the proposal step. The secret is
+# per process unless PILOT_CONFIRM_SECRET is set; a restart only means
+# re-proposing.
+_CONFIRM_SECRET = os.environ.get("PILOT_CONFIRM_SECRET", "").encode() or os.urandom(32)
+CONFIRM_TTL_S = 15 * 60
+
+
+def _checksum(cid: str, ops: list[dict], partial_failure: bool, issued: int | None = None) -> str:
+    issued = int(time.time()) if issued is None else int(issued)
+    mac = hmac.new(_CONFIRM_SECRET, f"{issued}|".encode() + _canonical(cid, ops, partial_failure),
+                   hashlib.sha256).hexdigest()
+    return f"{issued}.{mac}"
+
+
+def _verify_checksum(checksum: str, cid: str, ops: list[dict], partial_failure: bool) -> str | None:
+    """None when valid, otherwise the reason."""
+    issued_s, _, _ = str(checksum).strip().lower().partition(".")
+    if not issued_s.isdigit():
+        return "Checksum is malformed."
+    age = time.time() - int(issued_s)
+    if age < -60 or age > CONFIRM_TTL_S:
+        return "Checksum has expired (proposals are valid for 15 minutes)."
+    expected = _checksum(cid, ops, partial_failure, int(issued_s))
+    if not hmac.compare_digest(str(checksum).strip().lower().encode(), expected.encode()):
+        return "Checksum does not match these parameters."
+    return None
 
 
 def _build_operations(client, ops: list[dict]):
@@ -320,9 +391,18 @@ def run_mutate(
         return {"error": "No operations to send."}
     try:
         if validate_only or (require_confirmation and not checksum):
-            client, cid, ops, summary, _ = _send(
+            client, cid, ops, summary, resp = _send(
                 customer_id, operations, validate_only=True, partial_failure=partial_failure
             )
+            errors = _partial_errors(client, resp) if partial_failure else []
+            if errors:
+                return {
+                    "status": "INVALID",
+                    "error": "Google rejected part of the request in validation. Nothing has been changed.",
+                    "customer_id": cid,
+                    "operations": summary,
+                    "errors": errors,
+                }
             proposal = {
                 "status": "PROPOSED",
                 "validate_only": True,
@@ -341,11 +421,11 @@ def run_mutate(
 
         if require_confirmation:
             client, cid = _get_client(customer_id)
-            expected = _checksum(cid, _substitute(operations, cid), partial_failure)
-            if not hmac.compare_digest(str(checksum).strip().lower().encode(), expected.encode()):
+            problem = _verify_checksum(checksum, cid, _substitute(operations, cid), partial_failure)
+            if problem:
                 return {
-                    "error": "Checksum does not match these parameters. Call again with "
-                    "validate_only=true to get a fresh proposal and checksum."
+                    "error": f"{problem} Call again with validate_only=true to get a fresh "
+                    "proposal and checksum."
                 }
 
         client, cid, ops, summary, response = _send(
@@ -483,7 +563,8 @@ def gads_update_campaign(
     if status:
         update["status"] = _status(status)
     if end_date:
-        update["end_date"] = end_date
+        # v26 Campaign has end_date_time ('YYYY-MM-DD HH:MM:SS'), not end_date.
+        update["end_date_time"] = f"{_iso_date(end_date)} 23:59:59"
     if len(update) == 1:
         return {"error": "Nothing to update: pass name, status or end_date."}
     return run_mutate(customer_id, [{"campaign_operation": {"update": update}}],
@@ -828,13 +909,16 @@ def gads_set_ad_final_urls(ad_id: str, final_urls: list, customer_id: str = "", 
 
 
 @_pilot_tool
-def gads_update_rsa_paths(ad_id: str, path1: str = "", path2: str = "", customer_id: str = "",
-                          validate_only: bool = False) -> dict:
-    """[WRITE] Set the display URL paths of a responsive search ad (≤15 chars each)."""
+def gads_update_rsa_paths(ad_id: str, path1: Optional[str] = None, path2: Optional[str] = None,
+                          customer_id: str = "", validate_only: bool = False) -> dict:
+    """[WRITE] Set the display URL paths of a responsive search ad (≤15 chars each). Only the paths you pass change; pass "" to clear one."""
     ad_key = str(ad_id).split("~")[-1].split("/")[-1]
+    paths = {k: v for k, v in (("path1", path1), ("path2", path2)) if v is not None}
+    if not paths:
+        return {"error": "Pass path1 and/or path2."}
     op = {"ad_operation": {"update": {
         "resource_name": "customers/{customer_id}/ads/" + ad_key,
-        "responsive_search_ad": {"path1": path1, "path2": path2}}}}
+        "responsive_search_ad": paths}}}
     return run_mutate(customer_id, [op], validate_only=validate_only, tool_name="gads_update_rsa_paths")
 
 
@@ -989,8 +1073,29 @@ def gads_add_campaign_negative_keyword(campaign_id: str, keywords: list, match_t
 @_pilot_tool
 def gads_remove_campaign_negative_keyword(campaign_id: str, criterion_ids: list, customer_id: str = "",
                                           validate_only: bool = False) -> dict:
-    """[WRITE] Remove negative keywords from a campaign by criterion id."""
-    keys = [f"{campaign_id}~{c}" for c in _ids(criterion_ids)]
+    """[WRITE] Remove negative keywords from a campaign by criterion id. Refuses anything that is not a negative keyword (location, language and other targeting stay untouched)."""
+    cid_num = int(str(campaign_id).strip())
+    wanted = [int(c) for c in _ids(criterion_ids)]
+    if not wanted:
+        return {"error": "No criterion ids given."}
+    rows = _search(
+        f"""SELECT campaign_criterion.criterion_id, campaign_criterion.type, campaign_criterion.negative
+            FROM campaign_criterion
+            WHERE campaign.id = {cid_num}
+              AND campaign_criterion.criterion_id IN ({", ".join(str(c) for c in wanted)})""",
+        customer_id,
+    )
+    found = {}
+    for r in rows:
+        cc = r.campaign_criterion
+        found[int(cc.criterion_id)] = (getattr(cc.type_, "name", str(cc.type_)), bool(cc.negative))
+    bad = {c: found.get(c) for c in wanted if found.get(c) != ("KEYWORD", True)}
+    if bad:
+        return {"error": "Refused: these ids are not negative keywords of this campaign "
+                         "(missing, or a targeting criterion such as a location).",
+                "criteria": {str(k): (f"{v[0]}{' negative' if v[1] else ''}" if v else "not found")
+                             for k, v in bad.items()}}
+    keys = [f"{cid_num}~{c}" for c in wanted]
     return run_mutate(customer_id, _remove_ops("campaign_criterion_operation", "campaignCriteria", keys),
                       validate_only=validate_only, tool_name="gads_remove_campaign_negative_keyword")
 
@@ -1059,11 +1164,35 @@ def gads_attach_shared_list_to_campaign(campaign_id: str, shared_set_id: str, cu
 _MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
-def _fetch_image(url: str) -> bytes:
-    if not str(url).lower().startswith(("https://", "http://")):
+def _check_public_url(url: str) -> None:
+    """Refuse URLs that resolve to private, loopback, link-local or reserved addresses."""
+    parsed = urllib.parse.urlsplit(str(url))
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("image_url must be an http(s) URL.")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise ValueError(f"Cannot resolve {parsed.hostname}: {exc}") from None
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not addr.is_global:
+            raise ValueError(f"Refused: {parsed.hostname} resolves to a non-public address ({addr}).")
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_image(url: str) -> bytes:
+    _check_public_url(url)
+    opener = urllib.request.build_opener(_CheckedRedirects)
     req = urllib.request.Request(url, headers={"User-Agent": "ads-pilot-mcp/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - URL scheme checked above
+    with opener.open(req, timeout=30) as resp:  # noqa: S310 - scheme and address checked above
         data = resp.read(_MAX_IMAGE_BYTES + 1)
     if len(data) > _MAX_IMAGE_BYTES:
         raise ValueError("Image is larger than Google's 5 MB limit.")
@@ -1208,6 +1337,13 @@ def gads_set_campaign_conversion_goals(campaign_id: str, conversion_action_ids: 
         )
     except Exception as exc:
         return _format_exception(exc)
+    rows = list(rows)
+    present = {(r.campaign_conversion_goal.category.name, r.campaign_conversion_goal.origin.name) for r in rows}
+    missing = sorted(f"{c}/{o}" for c, o in wanted - present)
+    if missing:
+        # Applying the rest could leave the campaign with no biddable goal at all.
+        return {"error": "Refused: these goals are not available on the campaign, so nothing was changed.",
+                "missing_goals": missing}
     ops = []
     for r in rows:
         g = r.campaign_conversion_goal
@@ -1239,6 +1375,13 @@ def gads_set_customer_conversion_goals(conversion_action_ids: list, customer_id:
         )
     except Exception as exc:
         return _format_exception(exc)
+    rows = list(rows)
+    present = {(r.customer_conversion_goal.category.name, r.customer_conversion_goal.origin.name) for r in rows}
+    missing = sorted(f"{c}/{o}" for c, o in wanted - present)
+    if missing:
+        # Applying the rest could leave the customer with no biddable goal at all.
+        return {"error": "Refused: these goals are not available on the customer, so nothing was changed.",
+                "missing_goals": missing}
     ops = []
     for r in rows:
         g = r.customer_conversion_goal
@@ -1260,12 +1403,10 @@ def gads_set_customer_conversion_goals(conversion_action_ids: list, customer_id:
 
 def _change_history(start_date: str, end_date: str, customer_id: str, limit: int) -> dict:
     today = date.today()
-    ed = end_date or str(today)
-    sd = start_date or str(today - timedelta(days=6))
+    ed = date.fromisoformat(_iso_date(end_date)) if end_date else today
+    sd = date.fromisoformat(_iso_date(start_date)) if start_date else today - timedelta(days=6)
     # change_event only covers the last 30 days and needs a LIMIT <= 10000.
-    floor = str(today - timedelta(days=29))
-    if sd < floor:
-        sd = floor
+    sd = max(sd, today - timedelta(days=29))
     limit = max(1, min(int(limit or 100), 10000))
     try:
         rows = _search(
@@ -1316,8 +1457,8 @@ def google_ads_change_history(start_date: str = "", end_date: str = "", customer
 def google_ads_conversion_performance_by_action(start_date: str = "", end_date: str = "",
                                                 campaign_id: str = "", customer_id: str = "") -> dict:
     """Conversions split by conversion action (form, call, WhatsApp, ...) per campaign and ad group. Dates default to the last 28 days."""
-    ed = end_date or str(date.today())
-    sd = start_date or str(date.today() - timedelta(days=28))
+    ed = _iso_date(end_date) if end_date else str(date.today())
+    sd = _iso_date(start_date) if start_date else str(date.today() - timedelta(days=28))
     where = f"segments.date BETWEEN '{sd}' AND '{ed}' AND metrics.all_conversions > 0"
     if campaign_id:
         where += f" AND campaign.id = {int(campaign_id)}"

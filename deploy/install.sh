@@ -14,6 +14,9 @@
 #   * enables ads-pilot-update.timer: pull + test + restart + rollback every 10 min
 set -euo pipefail
 
+# Everything runs inside main(), so a `curl | bash` that is cut off half-way
+# executes nothing, and no child process can eat the rest of the script from stdin.
+main() {
 REPO="${ADS_PILOT_REPO:-https://github.com/duntik/ads-pilot-mcp.git}"
 BRANCH="${ADS_PILOT_BRANCH:-main}"
 APP=/opt/ads-pilot
@@ -27,6 +30,16 @@ die() { echo -e "\nERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root (inside the container)"
 [[ -f "$ENV_FILE" ]] || die "$ENV_FILE not found; this installer upgrades an existing mcp-ads setup"
 grep -q '^MCP_PROXY_TOKEN=.\+' "$ENV_FILE" || die "MCP_PROXY_TOKEN missing in $ENV_FILE"
+chown root:root "$ENV_FILE"
+chmod 600 "$ENV_FILE"   # systemd reads it as root; it holds every token
+
+# The unit sets HOME and MCP_ADS_HOME to $STATE; values in the env file would
+# override that and point the hardened service at a directory it cannot read.
+old_home="$(grep -E '^MCP_ADS_HOME=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '"'"'"' ' || true)"
+if grep -qE '^(HOME|MCP_ADS_HOME)=' "$ENV_FILE"; then
+  sed -i -E 's/^(HOME|MCP_ADS_HOME)=/# moved to the ads-pilot unit: &/' "$ENV_FILE"
+  echo "HOME / MCP_ADS_HOME commented out in $ENV_FILE (the service uses $STATE)"
+fi
 
 # Keep the tunnel reachable: loopback only when cloudflared runs in this
 # container, otherwise listen on all interfaces (every request still needs
@@ -52,8 +65,12 @@ fi
 say "Service user and state directory"
 id adspilot >/dev/null 2>&1 || useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin adspilot
 mkdir -p "$STATE"
-if [[ -d /root/.mcp-ads && ! -e "$STATE/.migrated" ]]; then
-  cp -a /root/.mcp-ads/. "$STATE/" 2>/dev/null || true
+if [[ ! -e "$STATE/.migrated" ]]; then
+  for src in "${old_home:-}" /root/.mcp-ads; do
+    if [[ -n "$src" && -d "$src" && "$src" != "$STATE" ]]; then
+      cp -a "$src/." "$STATE/" 2>/dev/null || true
+    fi
+  done
   touch "$STATE/.migrated"
 fi
 chown -R adspilot:adspilot "$STATE"
@@ -95,7 +112,7 @@ for _ in $(seq 1 45); do
   sleep 2
   if body="$(curl -fsS "http://127.0.0.1:${port}/healthz" 2>/dev/null)"; then
     if echo "$body" | grep -q '"ok": true' && \
-       "$APP/.venv/bin/python" -c 'import json,sys; b=json.loads(sys.argv[1]); sys.exit(b["pilot_actions"]!=b["pilot_expected"])' "$body"; then
+       "$APP/.venv/bin/python" -c 'import json,sys; b=json.loads(sys.argv[1]); sys.exit(b.get("pilot_ok") is not True)' "$body"; then
       ok=1; break
     fi
   fi
@@ -118,3 +135,6 @@ echo
 echo "  service:   systemctl status ads-pilot        logs: journalctl -u ads-pilot -f"
 echo "  updates:   every 10 min from $BRANCH         logs: journalctl -u ads-pilot-update"
 echo "  old server ($OLD_SERVICE) is stopped and disabled, files kept in /opt/mcp-ads"
+}
+
+main "$@"
