@@ -1,0 +1,101 @@
+name: Upstream sync
+
+# Twice a week: merge new commits from RoyAzran/mcp-ads into a branch and open
+# a pull request. Nothing reaches main (and so the server) until the PR is
+# merged by hand; CI runs the tests on the PR first.
+on:
+  schedule:
+    - cron: "23 9 * * 1,4"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM: https://github.com/RoyAzran/mcp-ads.git
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Look for new upstream commits
+        id: check
+        run: |
+          git remote add upstream "$UPSTREAM"
+          git fetch -q upstream main
+          n="$(git rev-list --count HEAD..upstream/main)"
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "new upstream commits: $n"
+          git log --oneline HEAD..upstream/main | head -50 > /tmp/upstream-log.txt
+
+      - name: Merge into a branch
+        id: merge
+        if: steps.check.outputs.count != '0'
+        run: |
+          git config user.name duntik
+          git config user.email duntiknews@yandex.ru
+          branch="upstream-sync-$(date -u +%Y-%m-%d)"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          git switch -c "$branch"
+          if git merge --no-edit upstream/main; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            git push -f origin "$branch"
+          else
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A PR opened with the workflow token does not trigger CI, so test here.
+      - uses: actions/setup-python@v5
+        if: steps.merge.outputs.conflict == 'false'
+        with:
+          python-version: "3.13"
+
+      - name: Test the merged code
+        id: tests
+        if: steps.merge.outputs.conflict == 'false'
+        run: |
+          pip install -q -r requirements.txt pytest
+          if python -m pytest -q tests > /tmp/tests.txt 2>&1 && python scripts/check_gads_stubs.py >> /tmp/tests.txt 2>&1; then
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=FAILED" >> "$GITHUB_OUTPUT"
+          fi
+          tail -5 /tmp/tests.txt
+
+      - name: Open pull request (or an issue if that is not possible)
+        if: steps.check.outputs.count != '0'
+        run: |
+          branch="${{ steps.merge.outputs.branch }}"
+          {
+            echo "Tests on the merged code: **${{ steps.tests.outputs.result || 'not run' }}**"
+            echo
+            echo "${{ steps.check.outputs.count }} new commits in RoyAzran/mcp-ads:"
+            echo
+            echo '```'
+            cat /tmp/upstream-log.txt
+            echo '```'
+          } > /tmp/body.md
+          if [ "${{ steps.merge.outputs.conflict }}" = "true" ]; then
+            printf '\nThe merge has conflicts with the ads-pilot changes and needs a manual merge.\n' >> /tmp/body.md
+            gh issue create --title "Upstream: ${{ steps.check.outputs.count }} new commits (merge conflict)" --body-file /tmp/body.md
+            exit 0
+          fi
+          if gh pr list --head "$branch" --state open --json number --jq 'length' | grep -q '^0$'; then
+            printf '\nTests run on this PR. Merge it to deploy (the server picks up main within 10 minutes).\n' >> /tmp/body.md
+            gh pr create --base main --head "$branch" \
+              --title "Upstream: ${{ steps.check.outputs.count }} new commits from mcp-ads" \
+              --body-file /tmp/body.md \
+            || gh issue create --title "Upstream: ${{ steps.check.outputs.count }} new commits ready in branch $branch" \
+                 --body-file /tmp/body.md
+          fi
