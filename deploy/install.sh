@@ -135,6 +135,7 @@ echo
 echo "  service:   systemctl status ads-pilot        logs: journalctl -u ads-pilot -f"
 echo "  updates:   every 10 min from $BRANCH         logs: journalctl -u ads-pilot-update"
 echo "  old server ($OLD_SERVICE) is stopped and disabled, files kept in /opt/mcp-ads"
+echo "  Analytics + Search Console: $APP/.venv/bin/python $APP/deploy/login.py"
 }
 
 main "$@"

@@ -1,5 +1,15 @@
 # Changelog
 
+## ads-pilot 1.1.0
+
+- Site insights: `report_site_digest`, `gsc_traffic_changes`,
+  `gsc_seo_opportunities`, `gsc_content_decay`, `ga4_landing_page_changes`,
+  `report_site_ads_vs_organic`, `report_site_connections`.
+- `deploy/login.py` requests exactly the scopes the GA4 / Search Console tools
+  refresh with (a narrower grant made every refresh fail with invalid_scope)
+  and writes per-service tokens only.
+- Twice-weekly upstream sync workflow opens a PR; nothing auto-merges.
+
 ## ads-pilot 1.0.0 (fork of mcp-ads 1.0.0 @ 24c8cd5)
 
 - 59 Google Ads actions re-implemented for real on GoogleAdsService.Mutate

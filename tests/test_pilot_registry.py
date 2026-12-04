@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 def test_registry_matches_module():
     import tools.google_ads_pilot as gp
+    import tools.site_insights  # noqa: F401  - registers through the same decorator
     from pilot_registry import PILOT_ACTIONS, PILOT_READ_ACTIONS, PILOT_WRITE_ACTIONS
 
     assert gp.REGISTERED == set(PILOT_ACTIONS)

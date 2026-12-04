@@ -21,6 +21,7 @@ import tools.google_ads_management   # noqa: F401
 # ads-pilot: real implementations that replace upstream stubs. Must come after
 # every other google_ads module so it can take over their names.
 import tools.google_ads_pilot        # noqa: F401
+import tools.site_insights           # noqa: F401  - ads-pilot: site / SEO analysis (GSC + GA4 + Ads)
 import tools.meta_ads                # noqa: F401
 # Competitor research: public ad archives, read-only, nobody's own account.
 import tools.meta_ad_library        # noqa: F401
