@@ -71,9 +71,14 @@ PY
   return 1
 }
 
+live_moved=0
 rollback() {
   log "ROLLBACK to ${old:0:7}: $1"
   mkdir -p "$(dirname "$BAD_FILE")" && echo "$new" > "$BAD_FILE"
+  if [[ $live_moved -eq 0 ]]; then
+    log "live tree untouched; service keeps running ${old:0:7}"
+    exit 1
+  fi
   git reset -q --hard "$old"
   for unit in ads-pilot.service ads-pilot-update.service ads-pilot-update.timer; do
     install -m 644 "deploy/$unit" "/etc/systemd/system/$unit" 2>/dev/null || true
@@ -112,6 +117,7 @@ fi
 cleanup_wt
 
 git reset -q --hard "$new"
+live_moved=1
 
 # Keep the systemd units in step with the repository.
 units_changed=0
