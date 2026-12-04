@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Sign in to Google once and store a refresh token for every Google tool family.
+"""Sign in to Google and store refresh tokens for GA4 and Search Console.
 
-One token covers Google Ads, GA4 and Search Console (the tools fall back to
-GOOGLE_REFRESH_TOKEN when no per-service token is set).
+Each family gets its own variable (GA4_REFRESH_TOKEN, GSC_REFRESH_TOKEN and,
+only with --only ads, GOOGLE_ADS_REFRESH_TOKEN), so signing in with another
+Google account never breaks the working Google Ads connection. By default
+only analytics and search_console are requested. A backup of the env file is
+kept as <env>.bak.
 
 Run inside the container:
     /opt/ads-pilot/.venv/bin/python /opt/ads-pilot/deploy/login.py
@@ -25,11 +28,19 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 ENV_FILE = "/etc/ads-mcp/mcp-ads.env"
 REDIRECT = "http://127.0.0.1:8765/"
+
+TOKEN_VARS = {
+    "ads": "GOOGLE_ADS_REFRESH_TOKEN",
+    "analytics": "GA4_REFRESH_TOKEN",
+    "search_console": "GSC_REFRESH_TOKEN",
+}
+DEFAULT_FAMILIES = ["analytics", "search_console"]
 
 SCOPES = {
     "ads": "https://www.googleapis.com/auth/adwords",
@@ -48,18 +59,24 @@ def _read_env(path: str) -> dict[str, str]:
     return values
 
 
-def _write_token(path: str, token: str) -> None:
+def _write_tokens(path: str, values: dict[str, str]) -> None:
     with open(path, encoding="utf-8") as fh:
         lines = fh.readlines()
-    out, done = [], False
+    shutil.copy2(path, path + ".bak")
+    os.chmod(path + ".bak", 0o600)
+    out, done = [], set()
     for line in lines:
-        if re.match(r"^\s*GOOGLE_REFRESH_TOKEN\s*=", line):
-            out.append(f"GOOGLE_REFRESH_TOKEN={token}\n")
-            done = True
+        m = re.match(r"^\s*#?\s*([A-Z0-9_]+)\s*=", line)
+        if m and m.group(1) in values and m.group(1) not in done:
+            out.append(f"{m.group(1)}={values[m.group(1)]}\n")
+            done.add(m.group(1))
         else:
             out.append(line)
-    if not done:
-        out.append(f"GOOGLE_REFRESH_TOKEN={token}\n")
+    for key, value in values.items():
+        if key not in done:
+            if out and not out[-1].endswith("\n"):
+                out.append("\n")
+            out.append(f"{key}={value}\n")
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.writelines(out)
@@ -70,7 +87,7 @@ def _write_token(path: str, token: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", choices=sorted(SCOPES), action="append",
-                        help="limit to some families (default: all)")
+                        help="families to sign in for (default: analytics and search_console)")
     parser.add_argument("--env-file", default=ENV_FILE)
     parser.add_argument("--no-restart", action="store_true")
     args = parser.parse_args()
@@ -83,7 +100,8 @@ def main() -> int:
 
     from google_auth_oauthlib.flow import Flow
 
-    scopes = [SCOPES[k] for k in (args.only or SCOPES)]
+    families = args.only or DEFAULT_FAMILIES
+    scopes = [SCOPES[k] for k in families]
     flow = Flow.from_client_config(
         {"installed": {
             "client_id": client_id,
@@ -107,9 +125,13 @@ def main() -> int:
         print("Google returned no refresh token; run again (prompt=consent forces one).", file=sys.stderr)
         return 1
     granted = set(creds.granted_scopes or scopes)
-    missing = [k for k, v in SCOPES.items() if v in scopes and v not in granted]
-    _write_token(args.env_file, creds.refresh_token)
-    print(f"\nSaved to {args.env_file}.")
+    missing = [k for k in families if SCOPES[k] not in granted]
+    saved = {TOKEN_VARS[k]: creds.refresh_token for k in families if k not in missing}
+    if not saved:
+        print("No access was granted; nothing saved.", file=sys.stderr)
+        return 1
+    _write_tokens(args.env_file, saved)
+    print(f"\nSaved {', '.join(sorted(saved))} to {args.env_file} (backup: {args.env_file}.bak).")
     if missing:
         print(f"Not granted (tick the boxes on the consent screen next time): {', '.join(missing)}")
     if not args.no_restart:
