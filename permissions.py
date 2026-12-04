@@ -318,6 +318,11 @@ except ImportError:  # WordPress tools disabled via WORDPRESS_TOOLS_ENABLED
 
 WRITE_TOOLS |= _WORDPRESS_WRITE_TOOLS
 
+# ads-pilot write actions (tools/google_ads_pilot.py).
+from pilot_registry import PILOT_WRITE_ACTIONS as _PILOT_WRITE_ACTIONS  # noqa: E402
+
+WRITE_TOOLS |= set(_PILOT_WRITE_ACTIONS)
+
 _TOOL_PREFIXES = (
     # Both must precede the broader family prefix below them, for the same
     # reason meta_pages_ does: the loop strips the FIRST prefix that matches, and

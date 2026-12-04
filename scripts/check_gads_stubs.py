@@ -76,7 +76,16 @@ def main() -> int:
     import mcp_server  # noqa: F401 - registers every tool
     import tool_registry
 
-    stubs = stub_names()
+    from mcp_instance import mcp
+
+    # ads-pilot: a placeholder body only matters while it is the registered
+    # implementation. tools/google_ads_pilot.py replaces some under the same
+    # name; those are real now, whatever the old source still says.
+    registered = mcp._tool_manager._tools
+    stubs = {
+        name for name in stub_names()
+        if name not in registered or registered[name].fn.__module__ == "tools.google_ads_gads"
+    }
     hidden = tool_registry._HIDDEN_BY_DEFAULT
     failures: list[str] = []
 

@@ -878,6 +878,13 @@ _BROKEN_REPLACEMENTS: dict[str, str] = {
     "gads_get_auction_insights": "google_ads_auction_insights",
 }
 
+# ads-pilot: names re-implemented in tools/google_ads_pilot.py are no longer
+# broken; stubs that answered "success" without writing are refused instead.
+from pilot_registry import FAKE_SUCCESS_STUBS as _PILOT_FAKE_STUBS, PILOT_ACTIONS as _PILOT_ACTIONS  # noqa: E402
+
+_BROKEN_ACTIONS = (_BROKEN_ACTIONS - set(_PILOT_ACTIONS)) | set(_PILOT_FAKE_STUBS)
+_DUPLICATE_ALIASES = _DUPLICATE_ALIASES - set(_PILOT_ACTIONS)
+
 _HIDDEN_BY_DEFAULT: set[str] = _BROKEN_ACTIONS | _DUPLICATE_ALIASES | _wordpress_broken()
 
 
