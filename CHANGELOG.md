@@ -1,5 +1,16 @@
 # Changelog
 
+## ads-pilot 1.0.0 (fork of mcp-ads 1.0.0 @ 24c8cd5)
+
+- 59 Google Ads actions re-implemented for real on GoogleAdsService.Mutate
+  (see README); the two stubs that still faked success are refused.
+- `gads_mutate` with propose-and-confirm; `gads_gaql_fields` for GAQL field
+  discovery.
+- `pilot_http.py` HTTP launcher with bearer auth and `/healthz`.
+- `deploy/`: installer, hardened systemd unit, self-update with test gate and
+  rollback.
+- CI runs the offline test suite and the stub check.
+
 ## 1.0.0
 
 First public release. The complete MCP Ads server, extracted from the codebase

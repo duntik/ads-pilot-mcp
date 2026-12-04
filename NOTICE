@@ -1,0 +1,10 @@
+ads-pilot-mcp
+Copyright (c) 2026 duntik
+
+Based on MCP Ads (https://github.com/RoyAzran/mcp-ads)
+Copyright (c) Roy Azran. Licensed under the MIT License (see LICENSE).
+
+The propose-and-confirm workflow in tools/google_ads_pilot.py is adapted from
+the Google Ads MCP server (https://github.com/googleads/google-ads-mcp),
+Copyright 2026 Google LLC, licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0

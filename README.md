@@ -1,4 +1,51 @@
-# MCP Ads: Google Ads MCP server + Meta Ads MCP server
+# ads-pilot-mcp
+
+A maintained fork of [MCP Ads](https://github.com/RoyAzran/mcp-ads) (MIT) for a
+self-hosted, single-account setup, with Google Ads writes that actually write.
+
+**What this fork changes**
+
+- **Real Google Ads write actions.** Upstream ships ~220 generated `gads_*`
+  write tools that ignore their parameters, run an unrelated `SELECT` and report
+  success (upstream hides and refuses them). 59 of them are re-implemented in
+  [`tools/google_ads_pilot.py`](tools/google_ads_pilot.py) under the same names:
+  pause/enable/remove for campaigns, ad groups, ads and keywords (single and
+  bulk), budgets, bidding strategies (incl. Maximise clicks with a CPC cap), geo
+  target type, editing responsive search ads in place, final URLs, campaign /
+  ad-group / shared negative keyword lists, image / call / structured-snippet
+  assets and linking assets to campaigns, ad groups or the account, campaign and
+  account conversion goals, change history and conversions by action.
+- **`gads_mutate`**: any `GoogleAdsService.Mutate` operation in Google Ads API
+  JSON, for everything the named actions do not cover.
+- **Propose and confirm** (adapted from Google's own MCP server): `gads_mutate`
+  and every campaign / ad group / ad removal first validate with Google
+  (`validate_only`) and return a checksum; nothing changes until a second call
+  with the same parameters and that checksum. Every other write accepts
+  `validate_only=true` as a free dry run.
+- **Working HTTP mode**: [`pilot_http.py`](pilot_http.py) serves the MCP app with
+  a bearer token and `/healthz` (upstream's FastAPI mount fails with HTTP 500).
+- **Self-updating deploy**: [`deploy/`](deploy/) installs into a Debian LXC,
+  runs as an unprivileged user, and every 10 minutes pulls `main`, runs the
+  tests, restarts and rolls back automatically if anything fails.
+
+### Install (existing mcp-ads container)
+
+```bash
+# on the Proxmox host
+pct exec 102 -- bash -c "command -v curl >/dev/null || apt-get install -y curl; \
+  curl -fsSL https://raw.githubusercontent.com/duntik/ads-pilot-mcp/main/deploy/install.sh | bash"
+```
+
+It reuses `/etc/ads-mcp/mcp-ads.env` (`MCP_PROXY_TOKEN`, `MCP_BIND`, `MCP_PORT`,
+`MCP_ADS_ROLE`, `ALLOWED_HOSTS`, `GOOGLE_*`), so the Claude connector keeps
+working unchanged. Logs: `journalctl -u ads-pilot`, updates:
+`journalctl -u ads-pilot-update`.
+
+Upstream's README follows.
+
+---
+
+## MCP Ads: Google Ads MCP server + Meta Ads MCP server
 
 MCP Ads, the ads MCP server by Roy Azran. Hosted at [mcp-ads.com](https://mcp-ads.com/?utm_source=github&utm_medium=readme&utm_campaign=oss_repo), open source here.
 

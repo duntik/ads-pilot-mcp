@@ -19,7 +19,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt pytest
+
+      # ads-pilot: offline tests for the real Google Ads write actions; the
+      # server's own updater runs the same suite before every deploy.
+      - name: ads-pilot tests
+        run: python -m pytest -q -p no:cacheprovider tests
+
+      - name: Check gads stubs
+        run: python scripts/check_gads_stubs.py
 
       - name: Compile all Python
         run: python -m py_compile $(git ls-files '*.py')
