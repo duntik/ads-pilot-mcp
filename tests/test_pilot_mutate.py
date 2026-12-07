@@ -65,7 +65,9 @@ class _Client:
 
 
 @pytest.fixture()
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
+    # Keep the audit log of executed changes out of the real home directory.
+    monkeypatch.setenv("ADS_PILOT_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     c = _Client()
     monkeypatch.setattr(gp, "_get_client", lambda customer_id="": (c, CID))
     monkeypatch.setattr(gp, "require_editor", lambda name="": None)

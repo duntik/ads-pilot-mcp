@@ -392,22 +392,39 @@ def ga4_ecommerce(property_id: str = "", start_date: str = "", end_date: str = "
 
 
 @mcp.tool()
-def ga4_realtime(property_id: str = "") -> str:
-    """Get real-time active users currently on the site (last 30 minutes), broken down by page and country.
+def _realtime_window(minutes) -> int:
+    """Clamp a realtime window to what the GA4 Realtime API accepts (1-29 minutes ago -> 1-30)."""
+    try:
+        value = int(minutes)
+    except (TypeError, ValueError):
+        return 30
+    return max(1, min(30, value))
+
+
+def ga4_realtime(property_id: str = "", minutes: int = 30) -> str:
+    """Get real-time active users currently on the site, broken down by page and country.
 
     Args:
         property_id: GA4 property ID. Leave blank to use the default property.
+        minutes: Look-back window in minutes, 1-30. Default 30. Use a short window
+            (e.g. 5) to check whether visitors are arriving right after an ad
+            launch or a site change.
     """
     try:
         prop = _resolve_property(property_id)
         svc = _data_svc()
-        users_resp = svc.properties().runRealtimeReport(property=prop, body={"metrics": [{"name": "activeUsers"}]}).execute()
+        window = _realtime_window(minutes)
+        # minuteRanges: startMinutesAgo is inclusive and at most 29 on standard
+        # properties; 0 means "now". Same feature as googleanalytics/
+        # google-analytics-mcp's minute_ranges (Apache-2.0).
+        ranges = [{"startMinutesAgo": window - 1, "endMinutesAgo": 0}]
+        users_resp = svc.properties().runRealtimeReport(property=prop, body={"metrics": [{"name": "activeUsers"}], "minuteRanges": ranges}).execute()
         active_users = users_resp.get("rows", [{}])[0].get("metricValues", [{}])[0].get("value", "0") if users_resp.get("rows") else "0"
         # "pagePath" is a standard-reporting-API dimension only -- the Realtime
         # API rejects it (400: "not a valid dimension"). The realtime
         # equivalent for page-level breakdown is "unifiedScreenName".
-        pages_resp = svc.properties().runRealtimeReport(property=prop, body={"dimensions": [{"name": "unifiedScreenName"}], "metrics": [{"name": "activeUsers"}], "limit": 10}).execute()
-        geo_resp = svc.properties().runRealtimeReport(property=prop, body={"dimensions": [{"name": "country"}], "metrics": [{"name": "activeUsers"}], "limit": 10}).execute()
+        pages_resp = svc.properties().runRealtimeReport(property=prop, body={"dimensions": [{"name": "unifiedScreenName"}], "metrics": [{"name": "activeUsers"}], "minuteRanges": ranges, "limit": 10}).execute()
+        geo_resp = svc.properties().runRealtimeReport(property=prop, body={"dimensions": [{"name": "country"}], "metrics": [{"name": "activeUsers"}], "minuteRanges": ranges, "limit": 10}).execute()
 
         def _parse_rt(resp):
             dh = [d["name"] for d in resp.get("dimensionHeaders", [])]
@@ -419,7 +436,9 @@ def ga4_realtime(property_id: str = "") -> str:
                 rows.append(r)
             return rows
 
-        return json.dumps({"active_users_last_30min": active_users, "top_pages": _parse_rt(pages_resp), "by_country": _parse_rt(geo_resp)})
+        # The key name predates the window parameter; kept so existing callers
+        # do not break. window_minutes says what it actually covers.
+        return json.dumps({"active_users_last_30min": active_users, "window_minutes": window, "top_pages": _parse_rt(pages_resp), "by_country": _parse_rt(geo_resp)})
     except Exception as e:
         return json.dumps({"error": str(e)})
 

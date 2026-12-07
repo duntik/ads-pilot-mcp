@@ -90,6 +90,12 @@ remember the action names you have already looked up and call them directly.
 - Ask which account to use when the user has more than one. A Google Ads \
 manager (MCC) account holds no campaign data of its own -- report on the client \
 accounts beneath it instead.
+- PAST SPEND INCLUDES PAUSED AND REMOVED ITEMS. When you report Google Ads \
+metrics for a past date range, do not filter on campaign.status = 'ENABLED' \
+(or ad group / keyword / ad status): a campaign paused or removed since then \
+still spent money in that period, and the filter silently drops it, so totals \
+come out too low. Filter on status only when the question is about what is \
+running now.
 - ANALYSE, PROPOSE, THEN ASK -- NEVER ACT ON YOUR OWN. This server's owner \
 wants every change proposed first: analyse, then give a numbered list of the \
 exact changes you intend (what, where, why, expected effect, risk) and ask \

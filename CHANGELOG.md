@@ -1,5 +1,16 @@
 # Changelog
 
+## ads-pilot 1.2.0
+
+- Every executed Google Ads change (not dry runs or proposals) is appended to
+  an audit log: `$MCP_ADS_HOME/ads-pilot-audit.jsonl` by default,
+  `ADS_PILOT_AUDIT_LOG` to move it, `ADS_PILOT_AUDIT_LOG=off` to disable.
+- `subscriptions/listen` is no longer served; clients cannot hold a
+  long-lived stream open against the stateless server.
+- `ga4_realtime` takes `minutes` (1-30) for a shorter look-back window.
+- Server instructions and `gads_gaql_fields` warn that a status filter on
+  past-period metrics drops spend from paused or removed items.
+
 ## ads-pilot 1.1.0
 
 - Site insights: `report_site_digest`, `gsc_traffic_changes`,
