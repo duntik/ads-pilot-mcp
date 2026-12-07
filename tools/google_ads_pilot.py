@@ -373,6 +373,54 @@ def _send(customer_id: str, ops: list[dict], *, validate_only: bool, partial_fai
     return client, cid, ops, summary, response
 
 
+# ---------------------------------------------------------------------------
+# Audit log of real (non-validate) changes
+# ---------------------------------------------------------------------------
+# One JSON line per executed mutate: when, which tool, which account, what was
+# sent and how it ended. Dry runs and proposals are not logged -- nothing
+# changed. The idea follows googleads/google-ads-mcp's tool-call auditability
+# (Copyright 2026 Google LLC, Apache License 2.0); see NOTICE.
+#
+# ADS_PILOT_AUDIT_LOG overrides the path; "off" disables it. The default is
+# $MCP_ADS_HOME (the service's state dir) or the home directory. Writing the
+# log must never fail the change itself, so every error here is swallowed.
+
+def _audit_path() -> str | None:
+    configured = os.environ.get("ADS_PILOT_AUDIT_LOG", "").strip()
+    if configured.lower() in {"off", "0", "false", "none"}:
+        return None
+    if configured:
+        return configured
+    base = os.environ.get("MCP_ADS_HOME", "").strip() or os.path.expanduser("~")
+    return os.path.join(base, "ads-pilot-audit.jsonl")
+
+
+def _audit(tool_name: str, customer_id: str, operations: list, status: str, *,
+           summary: list | None = None, errors: Any = None) -> None:
+    path = _audit_path()
+    if not path:
+        return
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "tool": tool_name,
+        "customer_id": str(customer_id or ""),
+        "status": status,
+        "operations": operations,
+    }
+    if summary:
+        entry["summary"] = summary
+    if errors:
+        entry["errors"] = errors
+    try:
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+    except Exception:
+        pass
+
+
 def run_mutate(
     customer_id: str,
     operations: list[dict],
@@ -428,9 +476,14 @@ def run_mutate(
                     "proposal and checksum."
                 }
 
-        client, cid, ops, summary, response = _send(
-            customer_id, operations, validate_only=False, partial_failure=partial_failure
-        )
+        try:
+            client, cid, ops, summary, response = _send(
+                customer_id, operations, validate_only=False, partial_failure=partial_failure
+            )
+        except Exception as exc:
+            failure = _format_exception(exc)
+            _audit(tool_name, customer_id, operations, "FAILED", errors=failure)
+            raise
         names = _result_resource_names(response)
         for item, name in zip(summary, names):
             if name:
@@ -441,6 +494,7 @@ def run_mutate(
             result["success"] = False
             result["status"] = "PARTIAL"
             result["errors"] = errors
+        _audit(tool_name, cid, ops, result["status"], summary=summary, errors=errors or None)
         return result
     except (ValueError, json_format.ParseError) as exc:
         return {"error": f"Invalid operations: {exc}"}
@@ -1487,7 +1541,13 @@ def google_ads_conversion_performance_by_action(start_date: str = "", end_date: 
 
 @_pilot_tool
 def gads_gaql_fields(resource: str, search: str = "", customer_id: str = "") -> dict:
-    """List the fields you can SELECT/filter for a GAQL resource (e.g. 'campaign', 'search_term_view', 'change_event'), from Google's field metadata. search narrows by substring."""
+    """List the fields you can SELECT/filter for a GAQL resource (e.g. 'campaign', 'search_term_view', 'change_event'), from Google's field metadata. search narrows by substring.
+
+    Hint for queries with metrics over a past date range: do not add a status filter
+    such as campaign.status = 'ENABLED' -- items paused or removed since then still
+    spent in that period and the filter drops them, so totals come out too low.
+    Filter on status only for "what is running now" questions.
+    """
     resource = re.sub(r"[^a-z_]", "", str(resource).lower())
     if not resource:
         return {"error": "Pass a resource name such as 'campaign'."}

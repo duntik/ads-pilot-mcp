@@ -8,3 +8,10 @@ The propose-and-confirm workflow in tools/google_ads_pilot.py is adapted from
 the Google Ads MCP server (https://github.com/googleads/google-ads-mcp),
 Copyright 2026 Google LLC, licensed under the Apache License, Version 2.0:
 http://www.apache.org/licenses/LICENSE-2.0
+The idea of an audit log of executed changes (tools/google_ads_pilot.py) and
+of disabling subscriptions/listen (mcp_instance.py) also follow the Google Ads
+MCP server above.
+
+The minute-range window in ga4_realtime (tools/ga4.py) follows the Google
+Analytics MCP server (https://github.com/googleanalytics/google-analytics-mcp),
+Copyright 2025 Google LLC, licensed under the Apache License, Version 2.0.

@@ -63,10 +63,17 @@ def build_mcp(server_name: str, instructions: str | None = None) -> MCPServer:
     it is what makes the server advertise io.modelcontextprotocol/ui in the
     initialize response, which is the signal a host waits for before it will
     fetch and mount a ui:// resource.
+
+    subscriptions=False leaves `subscriptions/listen` unserved. The transport
+    is stateless and the tool catalog is static, so there is nothing to push;
+    serving it only lets a client hold a long-lived stream open against the
+    server. Same decision as googleads/google-ads-mcp (Apache-2.0). The bus
+    stays, so ctx.notify_* calls keep working with nobody listening.
     """
     return MCPServer(
         name=server_name,
         instructions=instructions,
+        subscriptions=False,
         extensions=[register_competitor_gallery(register_creative_gallery(build_media_apps()))],
     )
 
