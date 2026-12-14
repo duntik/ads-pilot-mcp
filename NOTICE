@@ -16,3 +16,10 @@ rules (tools/google_ads_pilot.py).
 The minute-range window in ga4_realtime (tools/ga4.py) follows the Google
 Analytics MCP server (https://github.com/googleanalytics/google-analytics-mcp),
 Copyright 2025 Google LLC, licensed under the Apache License, Version 2.0.
+
+The Google Search updates lookup (tools/google_updates.py) and its bundled
+history (tools/google_updates.json) are adapted from open-gsc-mcp
+(https://github.com/onlymoein/google-search-console-mcp),
+Copyright (c) 2026 Moein Saharkhiz, licensed under the MIT License. The update
+dates themselves come from Google's Search Status Dashboard
+(https://status.search.google.com).

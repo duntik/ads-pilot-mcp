@@ -13,6 +13,12 @@
   `gads_set_pmax_auto_created_assets` work again: they built their settings
   with types from another API version (or a type that does not exist) and
   failed before reaching Google.
+- `gsc_traffic_changes` lists Google's own ranking/indexing updates and
+  incidents near the compared periods (`google_updates`), from a bundled
+  history plus Google's live status feed (cached 6 h;
+  `ADS_PILOT_GOOGLE_UPDATES_FEED=off` to use the bundle only).
+  `report_site_digest` shows them in its summary and adds a first-priority
+  item when search clicks fell during a ranking update.
 
 ## ads-pilot 1.2.0
 

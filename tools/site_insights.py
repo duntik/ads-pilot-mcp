@@ -22,6 +22,7 @@ import os
 from datetime import date, timedelta
 from typing import Any, Callable
 
+from tools import google_updates
 from tools.google_ads_pilot import _iso_date, _pilot_tool
 
 GSC_LAG_DAYS = 3
@@ -173,7 +174,8 @@ def traffic_changes(dimension: str = "page", days: int = 28, compare: str = "pre
     winners = sorted((m for m in moves if m["change"] > 0), key=lambda m: -m["change"])[:limit]
     lost = [m for m in losers if m["clicks_now"] == 0]
     c_clicks, p_clicks = tot(cur, "clicks"), tot(prev, "clicks")
-    return {
+    updates, updates_note = _google_updates((ps, pe), (cs, ce))
+    result = {
         "site": site, "dimension": dim,
         "current": _label(cs, ce), "compared_with": _label(ps, pe),
         "totals": {"clicks_now": round(c_clicks), "clicks_before": round(p_clicks),
@@ -184,8 +186,23 @@ def traffic_changes(dimension: str = "page", days: int = 28, compare: str = "pre
         "lost_completely": [m[dim] for m in lost],
         "how_to_read": "why = the most likely reason from impressions/position/CTR. Ranking fell -> refresh and "
                        "expand the page, check it still answers the query, internal links. Demand changed -> "
-                       "usually seasonal, compare with compare='year'. CTR changed -> rewrite title/description.",
+                       "usually seasonal, compare with compare='year'. CTR changed -> rewrite title/description. "
+                       "google_updates = Google's own ranking/indexing updates and incidents near these periods "
+                       "(timing: current, previous, both, between, before); a drop that lines up with one is "
+                       "often site-wide and not caused by one page.",
+        "google_updates": updates,
     }
+    if updates_note:
+        result["google_updates_note"] = updates_note
+    return result
+
+
+def _google_updates(previous: tuple[date, date], current: tuple[date, date]) -> tuple[list[dict], str | None]:
+    """Google updates beside a traffic change; never fails the report."""
+    try:
+        return google_updates.between(previous, current)
+    except Exception as exc:
+        return [], f"Google updates could not be checked ({type(exc).__name__})."
 
 
 def seo_opportunities(days: int = 28, site_url: str = "", min_impressions: int = 30, limit: int = 15,
@@ -520,6 +537,13 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
         add(3, "ads", f"€{m['ad_cost']} on '{m['search_term']}' without leads", m)
     for m in parts.get("opportunities", {}).get("pages_competing_for_one_query", [])[:2]:
         add(3, "seo", f"{len(m['pages'])} pages compete for '{m['query']}' -- pick one main page", m["pages"])
+    ranking_updates = [u for u in sp.get("google_updates", [])
+                       if u.get("service") == "Ranking" and u.get("timing") in ("current", "both")]
+    change_pct = (sp.get("totals") or {}).get("clicks_change_pct")
+    if ranking_updates and change_pct is not None and change_pct < 0:
+        names = ", ".join(u["name"] for u in ranking_updates[:3])
+        add(1, "seo", f"Search clicks fell during a Google ranking update ({names}) -- compare the drop "
+                      "with its dates before rewriting pages", ranking_updates[:3])
     todo.sort(key=lambda t: t["priority"])
 
     errors = {k: v["error"] for k, v in parts.items() if isinstance(v, dict) and v.get("ok") is False}
@@ -527,6 +551,8 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
         "search_clicks": sp.get("totals"),
         "landing_totals": parts.get("landing_pages", {}).get("totals"),
         "top_winners": [m.get("page") for m in sp.get("winners", [])[:3]],
+        "google_updates": [f"{u['name']} ({u['start']} to {u['end'] or 'ongoing'}, {u['timing']})"
+                           for u in sp.get("google_updates", [])[:5]],
     }
     return {"days": days, "summary": summary, "fix_list": todo[:15], "errors": errors,
             "details": parts,
@@ -541,7 +567,7 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
 @_pilot_tool
 def gsc_traffic_changes(dimension: str = "page", days: int = 28, compare: str = "previous", site_url: str = "",
                         min_clicks: int = 5, limit: int = 15, end_date: str = "") -> dict:
-    """[READ] Which pages (dimension='page') or search queries (dimension='query') gained or lost Google search clicks, joined across two periods with the likely reason (ranking fell, demand changed, CTR changed, dropped out). compare='previous' (the period before) or 'year' (same weeks last year). Periods end 3 days ago (Search Console lag)."""
+    """[READ] Which pages (dimension='page') or search queries (dimension='query') gained or lost Google search clicks, joined across two periods with the likely reason (ranking fell, demand changed, CTR changed, dropped out), plus Google's own ranking/indexing updates near those dates (google_updates). compare='previous' (the period before) or 'year' (same weeks last year). Periods end 3 days ago (Search Console lag)."""
     return traffic_changes(dimension, days, compare, site_url, min_clicks, limit, end_date)
 
 
