@@ -1,5 +1,19 @@
 # Changelog
 
+## ads-pilot 1.3.0
+
+- Negative keywords are checked against the account's own active keywords
+  before they are added: `gads_add_campaign_negative_keyword`,
+  `gads_add_ad_group_negative_keyword`, `gads_add_keywords_to_shared_list` and
+  `gads_attach_shared_list_to_campaign` refuse (nothing changed) when a
+  negative would block one of them, unless `allow_conflicts=true`. A dry run
+  (`validate_only=true`) reports the conflicts. Shared-list additions list the
+  campaigns the list applies to.
+- `gads_set_campaign_ai_max`, `gads_bulk_set_ai_max_search_campaigns` and
+  `gads_set_pmax_auto_created_assets` work again: they built their settings
+  with types from another API version (or a type that does not exist) and
+  failed before reaching Google.
+
 ## ads-pilot 1.2.0
 
 - Every executed Google Ads change (not dry runs or proposals) is appended to
