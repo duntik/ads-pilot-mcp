@@ -1,5 +1,28 @@
 # Changelog
 
+## ads-pilot 1.3.0
+
+- Negative keywords are checked against the account's own active keywords
+  before they are added: `gads_add_campaign_negative_keyword`,
+  `gads_add_ad_group_negative_keyword`, `gads_add_keywords_to_shared_list` and
+  `gads_attach_shared_list_to_campaign` refuse (nothing changed) when a
+  negative would block one of them, unless `allow_conflicts=true`. A dry run
+  (`validate_only=true`) reports the conflicts. Shared-list additions list the
+  campaigns the list applies to.
+- `gads_set_campaign_ai_max`, `gads_bulk_set_ai_max_search_campaigns` and
+  `gads_set_pmax_auto_created_assets` work again: they built their settings
+  with types from another API version (or a type that does not exist) and
+  failed before reaching Google.
+- `gsc_traffic_changes` lists Google's own ranking/indexing updates and
+  incidents near the compared periods (`google_updates`), from a bundled
+  history plus Google's live status feed (cached 6 h;
+  `ADS_PILOT_GOOGLE_UPDATES_FEED=off` to use the bundle only).
+  `report_site_digest` shows them in its summary and adds a first-priority
+  item when search clicks fell during a ranking update.
+- `ga4_realtime` is a tool again. In 1.2.0 its `@mcp.tool()` ended up on the
+  `_realtime_window` helper, so the server listed the helper and not
+  `ga4_realtime`. A test now checks that no `_`-prefixed helper is a tool.
+
 ## ads-pilot 1.2.0
 
 - Every executed Google Ads change (not dry runs or proposals) is appended to

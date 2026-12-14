@@ -391,7 +391,6 @@ def ga4_ecommerce(property_id: str = "", start_date: str = "", end_date: str = "
         return json.dumps({"error": str(e)})
 
 
-@mcp.tool()
 def _realtime_window(minutes) -> int:
     """Clamp a realtime window to what the GA4 Realtime API accepts (1-29 minutes ago -> 1-30)."""
     try:
@@ -401,6 +400,7 @@ def _realtime_window(minutes) -> int:
     return max(1, min(30, value))
 
 
+@mcp.tool()
 def ga4_realtime(property_id: str = "", minutes: int = 30) -> str:
     """Get real-time active users currently on the site, broken down by page and country.
 

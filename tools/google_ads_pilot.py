@@ -1109,19 +1109,198 @@ def _keyword_infos(keywords: Any, default_match: str = "PHRASE") -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Conflict check: negatives that would block the account's own keywords
+# ---------------------------------------------------------------------------
+# Before negative keywords are added (to a campaign, an ad group or a shared
+# list that campaigns use) the account's active keywords in the affected scope
+# are read and matched against them. A real change that would block any of
+# them is refused unless allow_conflicts=true; a dry run reports the conflicts.
+# The matching rules and the check itself follow googleads/google-ads-mcp
+# (Copyright 2026 Google LLC, Apache License 2.0); see NOTICE.
+
+_CONFLICT_ROW_LIMIT = 10000
+_CONFLICTS_SHOWN = 20
+
+
+def _negative_blocks(neg_text: str, neg_match: str, pos_text: str) -> bool:
+    """Google's negative matching on words: EXACT = same words in order,
+    PHRASE = the words appear together in order, BROAD = all words appear."""
+    neg = str(neg_text).lower().split()
+    pos = str(pos_text).lower().split()
+    if not neg or not pos:
+        return False
+    match = str(neg_match).upper()
+    if match == "EXACT":
+        return neg == pos
+    if match == "PHRASE":
+        n = len(neg)
+        return any(pos[i:i + n] == neg for i in range(len(pos) - n + 1))
+    if match == "BROAD":
+        return set(neg) <= set(pos)
+    return False
+
+
+def _numeric(value: Any, field: str) -> str:
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError(f"{field} must be a numeric id, got {value!r}")
+    return text
+
+
+def _enum(value: Any) -> str:
+    return getattr(value, "name", str(value or ""))
+
+
+def _active_keywords(customer_id: str, *, campaign_ids: Iterable[str] = (), ad_group_id: str = "",
+                     all_campaigns: bool = False) -> list[dict]:
+    """Enabled positive keywords in enabled ad groups of the given scope."""
+    if ad_group_id:
+        scope = f"ad_group.id = {_numeric(ad_group_id, 'ad_group_id')}"
+    elif all_campaigns:
+        scope = "campaign.status = 'ENABLED'"
+    else:
+        ids = sorted({_numeric(c, "campaign_id") for c in campaign_ids})
+        if not ids:
+            return []
+        scope = f"campaign.id IN ({', '.join(ids)})"
+    rows = _search(
+        f"""SELECT campaign.id, campaign.name, ad_group.id, ad_group.name,
+                   ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type
+            FROM ad_group_criterion
+            WHERE {scope}
+              AND ad_group_criterion.type = 'KEYWORD'
+              AND ad_group_criterion.negative = FALSE
+              AND ad_group_criterion.status = 'ENABLED'
+              AND ad_group.status = 'ENABLED'
+              AND campaign.status != 'REMOVED'
+            LIMIT {_CONFLICT_ROW_LIMIT}""",
+        customer_id,
+    )
+    out = []
+    for r in rows:
+        kw = r.ad_group_criterion.keyword
+        text = str(kw.text or "").strip()
+        if text:
+            out.append({"keyword": text, "match_type": _enum(kw.match_type),
+                        "campaign": f"{r.campaign.name} ({r.campaign.id})",
+                        "ad_group": f"{r.ad_group.name} ({r.ad_group.id})"})
+    return out
+
+
+def _find_conflicts(infos: list[dict], positives: list[dict]) -> list[dict]:
+    out = []
+    for info in infos:
+        blocked = [p for p in positives if _negative_blocks(info["text"], info["match_type"], p["keyword"])]
+        if blocked:
+            out.append({"negative": info["text"], "match_type": info["match_type"],
+                        "blocks_count": len(blocked), "blocks": blocked[:_CONFLICTS_SHOWN]})
+    return out
+
+
+def _shared_list_campaigns(customer_id: str, shared_set_id: str) -> dict:
+    """Where a shared negative list applies: campaigns it is attached to, and
+    whether it is attached to the whole account."""
+    sid = _numeric(shared_set_id, "shared_set_id")
+    rows = _search(
+        f"""SELECT campaign.id, campaign.name, campaign.status
+            FROM campaign_shared_set
+            WHERE shared_set.id = {sid}
+              AND campaign_shared_set.status = 'ENABLED'
+              AND campaign.status != 'REMOVED'""",
+        customer_id,
+    )
+    campaigns = [{"campaign_id": str(r.campaign.id), "name": r.campaign.name,
+                  "status": _enum(r.campaign.status)} for r in rows]
+    account = _search(
+        """SELECT customer_negative_criterion.negative_keyword_list.shared_set
+           FROM customer_negative_criterion
+           WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'""",
+        customer_id,
+    )
+    account_wide = any(
+        str(r.customer_negative_criterion.negative_keyword_list.shared_set).endswith(f"/sharedSets/{sid}")
+        for r in account
+    )
+    return {"campaigns": campaigns, "account_wide": account_wide}
+
+
+def _shared_list_keywords(customer_id: str, shared_set_id: str) -> list[dict]:
+    sid = _numeric(shared_set_id, "shared_set_id")
+    rows = _search(
+        f"""SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
+            FROM shared_criterion
+            WHERE shared_set.id = {sid}
+              AND shared_set.type = 'NEGATIVE_KEYWORDS'
+              AND shared_criterion.type = 'KEYWORD'
+            LIMIT {_CONFLICT_ROW_LIMIT}""",
+        customer_id,
+    )
+    return [{"text": str(r.shared_criterion.keyword.text), "match_type": _enum(r.shared_criterion.keyword.match_type)}
+            for r in rows if str(r.shared_criterion.keyword.text or "").strip()]
+
+
+def _guarded_mutate(customer_id: str, ops: list[dict], *, check, validate_only: bool,
+                    allow_conflicts: bool, tool_name: str, extra: dict | None = None) -> dict:
+    """Run the conflict check, then the mutate. check() returns the conflicts
+    and may fill `extra` (e.g. which campaigns a shared list affects)."""
+    extra = extra if extra is not None else {}
+    conflicts: list[dict] = []
+    check_error: Any = None
+    try:
+        conflicts = check()
+    except Exception as exc:  # the check itself could not be run
+        check_error = _format_exception(exc)
+
+    if (conflicts or check_error) and not allow_conflicts and not validate_only:
+        refusal: dict = {"status": "BLOCKED_BY_CONFLICTS", **extra}
+        if conflicts:
+            refusal["error"] = ("Nothing changed: these negative keywords would stop your own active "
+                                "keywords from showing. Drop them, use a narrower match type, or call "
+                                "again with allow_conflicts=true if that is intended.")
+            refusal["conflicts"] = conflicts
+        else:
+            refusal["error"] = ("Nothing changed: could not check whether these negatives block your own "
+                                "keywords. Retry, or call again with allow_conflicts=true to skip the check.")
+            refusal["conflict_check_error"] = check_error
+        return refusal
+
+    result = run_mutate(customer_id, ops, validate_only=validate_only, tool_name=tool_name)
+    if isinstance(result, dict):
+        result.update(extra)
+        if conflicts:
+            result["conflicts"] = conflicts
+            result["conflicts_note"] = (
+                "These negatives block your own active keywords; allowed with allow_conflicts=true."
+                if allow_conflicts and not validate_only else
+                "These negatives block your own active keywords; the real call will be refused "
+                "unless allow_conflicts=true.")
+        if check_error:
+            result["conflict_check_error"] = check_error
+    return result
+
+
 @_pilot_tool
 def gads_add_campaign_negative_keyword(campaign_id: str, keywords: list, match_type: str = "PHRASE",
-                                       customer_id: str = "", validate_only: bool = False) -> dict:
-    """[WRITE] Add negative keywords to a campaign. keywords: strings (use match_type) or {"text", "match_type"}."""
+                                       customer_id: str = "", validate_only: bool = False,
+                                       allow_conflicts: bool = False) -> dict:
+    """[WRITE] Add negative keywords to a campaign. keywords: strings (use match_type) or {"text", "match_type"}.
+
+    First checks the campaign's active keywords: if a negative would block any of them, nothing is
+    changed and the conflicts are listed (a dry run with validate_only=true only reports them).
+    Pass allow_conflicts=true only after the user agreed to block those keywords."""
     try:
         infos = _keyword_infos(keywords, match_type)
+        camp = _numeric(campaign_id, "campaign_id")
     except ValueError as exc:
         return {"error": str(exc)}
     ops = [{"campaign_criterion_operation": {"create": {
-        "campaign": "customers/{customer_id}/campaigns/" + str(campaign_id),
+        "campaign": "customers/{customer_id}/campaigns/" + camp,
         "negative": True, "keyword": info}}} for info in infos]
-    return run_mutate(customer_id, ops, validate_only=validate_only,
-                      tool_name="gads_add_campaign_negative_keyword")
+    return _guarded_mutate(
+        customer_id, ops, validate_only=validate_only, allow_conflicts=allow_conflicts,
+        tool_name="gads_add_campaign_negative_keyword",
+        check=lambda: _find_conflicts(infos, _active_keywords(customer_id, campaign_ids=[camp])))
 
 
 @_pilot_tool
@@ -1156,17 +1335,24 @@ def gads_remove_campaign_negative_keyword(campaign_id: str, criterion_ids: list,
 
 @_pilot_tool
 def gads_add_ad_group_negative_keyword(ad_group_id: str, keywords: list, match_type: str = "PHRASE",
-                                       customer_id: str = "", validate_only: bool = False) -> dict:
-    """[WRITE] Add negative keywords to one ad group only."""
+                                       customer_id: str = "", validate_only: bool = False,
+                                       allow_conflicts: bool = False) -> dict:
+    """[WRITE] Add negative keywords to one ad group only.
+
+    Refuses (nothing changed) when a negative would block the ad group's own active keywords;
+    pass allow_conflicts=true only after the user agreed."""
     try:
         infos = _keyword_infos(keywords, match_type)
+        group = _numeric(ad_group_id, "ad_group_id")
     except ValueError as exc:
         return {"error": str(exc)}
     ops = [{"ad_group_criterion_operation": {"create": {
-        "ad_group": "customers/{customer_id}/adGroups/" + str(ad_group_id),
+        "ad_group": "customers/{customer_id}/adGroups/" + group,
         "negative": True, "keyword": info}}} for info in infos]
-    return run_mutate(customer_id, ops, validate_only=validate_only,
-                      tool_name="gads_add_ad_group_negative_keyword")
+    return _guarded_mutate(
+        customer_id, ops, validate_only=validate_only, allow_conflicts=allow_conflicts,
+        tool_name="gads_add_ad_group_negative_keyword",
+        check=lambda: _find_conflicts(infos, _active_keywords(customer_id, ad_group_id=group)))
 
 
 @_pilot_tool
@@ -1188,27 +1374,57 @@ def gads_create_shared_negative_list(name: str, keywords: Optional[list] = None,
 
 @_pilot_tool
 def gads_add_keywords_to_shared_list(shared_set_id: str, keywords: list, match_type: str = "PHRASE",
-                                     customer_id: str = "", validate_only: bool = False) -> dict:
-    """[WRITE] Add keywords to an existing shared negative keyword list."""
+                                     customer_id: str = "", validate_only: bool = False,
+                                     allow_conflicts: bool = False) -> dict:
+    """[WRITE] Add keywords to an existing shared negative keyword list.
+
+    The result lists every campaign the list applies to (affects_campaigns). Refuses (nothing
+    changed) when a new negative would block active keywords in those campaigns; pass
+    allow_conflicts=true only after the user agreed."""
     try:
         infos = _keyword_infos(keywords, match_type)
+        sid = _numeric(shared_set_id, "shared_set_id")
     except ValueError as exc:
         return {"error": str(exc)}
     ops = [{"shared_criterion_operation": {"create": {
-        "shared_set": "customers/{customer_id}/sharedSets/" + str(shared_set_id), "keyword": info}}}
+        "shared_set": "customers/{customer_id}/sharedSets/" + sid, "keyword": info}}}
         for info in infos]
-    return run_mutate(customer_id, ops, validate_only=validate_only, tool_name="gads_add_keywords_to_shared_list")
+    extra: dict = {}
+
+    def check():
+        where = _shared_list_campaigns(customer_id, sid)
+        extra["affects_campaigns"] = where["campaigns"]
+        if where["account_wide"]:
+            extra["affects_whole_account"] = True
+            positives = _active_keywords(customer_id, all_campaigns=True)
+        else:
+            positives = _active_keywords(customer_id, campaign_ids=[c["campaign_id"] for c in where["campaigns"]])
+        return _find_conflicts(infos, positives)
+
+    return _guarded_mutate(customer_id, ops, validate_only=validate_only, allow_conflicts=allow_conflicts,
+                           tool_name="gads_add_keywords_to_shared_list", check=check, extra=extra)
 
 
 @_pilot_tool
 def gads_attach_shared_list_to_campaign(campaign_id: str, shared_set_id: str, customer_id: str = "",
-                                        validate_only: bool = False) -> dict:
-    """[WRITE] Apply a shared negative keyword list to a campaign."""
+                                        validate_only: bool = False, allow_conflicts: bool = False) -> dict:
+    """[WRITE] Apply a shared negative keyword list to a campaign.
+
+    Refuses (nothing changed) when keywords in the list would block the campaign's own active
+    keywords; pass allow_conflicts=true only after the user agreed."""
+    try:
+        camp = _numeric(campaign_id, "campaign_id")
+        sid = _numeric(shared_set_id, "shared_set_id")
+    except ValueError as exc:
+        return {"error": str(exc)}
     op = {"campaign_shared_set_operation": {"create": {
-        "campaign": "customers/{customer_id}/campaigns/" + str(campaign_id),
-        "shared_set": "customers/{customer_id}/sharedSets/" + str(shared_set_id)}}}
-    return run_mutate(customer_id, [op], validate_only=validate_only,
-                      tool_name="gads_attach_shared_list_to_campaign")
+        "campaign": "customers/{customer_id}/campaigns/" + camp,
+        "shared_set": "customers/{customer_id}/sharedSets/" + sid}}}
+    return _guarded_mutate(
+        customer_id, [op], validate_only=validate_only, allow_conflicts=allow_conflicts,
+        tool_name="gads_attach_shared_list_to_campaign",
+        check=lambda: _find_conflicts(_shared_list_keywords(customer_id, sid),
+                                      _active_keywords(customer_id, campaign_ids=[camp])))
 
 
 # ---------------------------------------------------------------------------

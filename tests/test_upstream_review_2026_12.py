@@ -161,3 +161,14 @@ def test_instructions_warn_about_status_filter_on_past_metrics():
     text = slim_mcp._build_instructions()
     assert "PAST SPEND INCLUDES PAUSED AND REMOVED ITEMS" in text
     assert "campaign.status = 'ENABLED'" in text
+
+
+def test_ga4_realtime_is_a_tool_and_no_helper_is():
+    """The minutes change once moved @mcp.tool() onto the _realtime_window helper,
+    so ga4_realtime disappeared from the server."""
+    import mcp_server  # noqa: F401  - registers every tool
+
+    tools = mcp_server.mcp._tool_manager._tools
+    assert "ga4_realtime" in tools
+    assert "minutes" in str(tools["ga4_realtime"].parameters)
+    assert [name for name in tools if name.startswith("_")] == []
