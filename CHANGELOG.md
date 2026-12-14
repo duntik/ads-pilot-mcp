@@ -19,6 +19,9 @@
   `ADS_PILOT_GOOGLE_UPDATES_FEED=off` to use the bundle only).
   `report_site_digest` shows them in its summary and adds a first-priority
   item when search clicks fell during a ranking update.
+- `ga4_realtime` is a tool again. In 1.2.0 its `@mcp.tool()` ended up on the
+  `_realtime_window` helper, so the server listed the helper and not
+  `ga4_realtime`. A test now checks that no `_`-prefixed helper is a tool.
 
 ## ads-pilot 1.2.0
 
