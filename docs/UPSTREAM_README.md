@@ -12,6 +12,8 @@ MCP Ads, the ads MCP server by Roy Azran. Hosted at [mcp-ads.com](https://mcp-ad
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/RoyAzran/mcp-ads/actions/workflows/ci.yml/badge.svg)](https://github.com/RoyAzran/mcp-ads/actions/workflows/ci.yml)
+[![MCP Ads MCP connector](https://glama.ai/mcp/connectors/com.mcp-ads/mcp-ads/badges/score.svg)](https://glama.ai/mcp/connectors/com.mcp-ads/mcp-ads)
+[![RoyAzran/mcp-ads MCP server](https://glama.ai/mcp/servers/RoyAzran/mcp-ads/badges/score.svg)](https://glama.ai/mcp/servers/RoyAzran/mcp-ads)
 
 **Open-source (MIT) MCP server for Google Ads, Meta Ads (Facebook & Instagram),
 GA4, Search Console, Tag Manager, TikTok, LinkedIn, Microsoft Ads and more.**
@@ -284,6 +286,16 @@ MCP_ADS_BASE_URL=http://127.0.0.1:8000 npx -y @marketingmcp/cli
 
 # against the cloud (API key from mcp-ads.com/manage)
 MCP_ADS_API_KEY=mcp_live_xxx npx -y @marketingmcp/cli
+```
+
+## The JavaScript SDK
+
+Building a product that connects your own customers' ad accounts? [`sdk/js/`](sdk/js/) is `mcp-ads`, the
+typed client and CLI for the hosted Developer API ([OpenAPI](https://mcp-ads.com/v1/openapi.json)):
+
+```bash
+npm install mcp-ads
+MCP_ADS_API_KEY=mcp_live_xxx npx mcp-ads tools
 ```
 
 ## A note on Google Ads Transparency
