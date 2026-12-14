@@ -10808,7 +10808,6 @@ def gads_bulk_set_ai_max_search_campaigns(
         customer_id: Google Ads customer ID. Leave blank to use default.
     """
     try:
-        from google.ads.googleads.v23.resources.types.campaign import Campaign as _Camp
         client, cid = _get_client(customer_id)
         rows = _search(
             "SELECT campaign.id, campaign.name, campaign.ai_max_setting.enable_ai_max "
@@ -10820,7 +10819,8 @@ def gads_bulk_set_ai_max_search_campaigns(
         service = client.get_service("CampaignService")
         opted_in = client.enums.AssetAutomationStatusEnum.OPTED_IN
         opted_out = client.enums.AssetAutomationStatusEnum.OPTED_OUT
-        AssetAutomationSetting = _Camp.AssetAutomationSetting
+        # Same API version as the client: a type from another version is rejected on append.
+        AssetAutomationSetting = type(client.get_type("CampaignOperation").update).AssetAutomationSetting
         updated = []
         skipped = []
         failed = []
@@ -15192,7 +15192,6 @@ def gads_set_campaign_ai_max(
         customer_id: Google Ads customer ID. Leave blank to use default.
     """
     try:
-        from google.ads.googleads.v23.resources.types.campaign import Campaign as _Camp
         client, cid = _get_client(customer_id)
         service = client.get_service("CampaignService")
         op = client.get_type("CampaignOperation")
@@ -15204,7 +15203,8 @@ def gads_set_campaign_ai_max(
         # Set asset automation sub-settings
         opted_in = client.enums.AssetAutomationStatusEnum.OPTED_IN
         opted_out = client.enums.AssetAutomationStatusEnum.OPTED_OUT
-        AssetAutomationSetting = _Camp.AssetAutomationSetting
+        # Same API version as the client: a type from another version is rejected on append.
+        AssetAutomationSetting = type(client.get_type("CampaignOperation").update).AssetAutomationSetting
 
         s1 = AssetAutomationSetting()
         s1.asset_automation_type = client.enums.AssetAutomationTypeEnum.TEXT_ASSET_AUTOMATION
@@ -15986,7 +15986,7 @@ def gads_set_pmax_auto_created_assets(campaign_id: str, opt_out: bool, customer_
         campaign = op.update
         campaign.resource_name = f"customers/{cid}/campaigns/{campaign_id}"
 
-        AssetAutomationSetting = client.get_type("AssetAutomationSetting")
+        AssetAutomationSetting = type(campaign).AssetAutomationSetting
         AssetAutomationTypeEnum = client.enums.AssetAutomationTypeEnum
         AssetAutomationStatusEnum = client.enums.AssetAutomationStatusEnum
 
