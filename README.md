@@ -41,6 +41,7 @@ Ads into plain findings with a likely reason and a next step:
 | `gsc_content_decay` | pages that used to bring traffic and fade, and pages that rise |
 | `gsc_branded_split` | searches for the business by name vs new demand, and the pages that gained or lost new demand |
 | `gsc_ai_search` | clicks and impressions inside AI Overviews / AI Mode, their share, and the pages shown there |
+| `gsc_index_audit` | pages Google has not indexed, the reason, what to do, and what dropped out since the last check |
 | `ga4_landing_page_changes` | visits and leads per landing page, pages with visits but no leads |
 | `report_site_ads_vs_organic` | paid terms already top 3 organically, converting ad terms with no strong organic page, terms spending without leads |
 | `report_site_connections` | which Google sign-ins work, and how to fix the rest |

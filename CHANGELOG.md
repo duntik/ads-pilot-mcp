@@ -1,5 +1,15 @@
 # Changelog
 
+## ads-pilot 1.5.0
+
+- `gsc_index_audit`: which pages Google has not indexed, why and what to do.
+  Checks every sitemap page and every page shown in the last 90 days with the
+  URL Inspection API, separates problems from normal redirects and copies, and
+  remembers the answers, so the next call continues, and shows pages that
+  dropped out of the index. Search Console's own Page indexing report has no
+  API; addresses from its export can be passed as `extra_urls`.
+- `report_site_digest` includes the remembered result (no extra requests).
+
 ## ads-pilot 1.4.0
 
 - `gsc_ai_search`: clicks and impressions inside AI Overviews and AI Mode, their

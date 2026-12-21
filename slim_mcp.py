@@ -85,7 +85,8 @@ gained or lost Google traffic, fading content, SEO quick wins and pages with \
 visits but no leads. Drill in with gsc_traffic_changes, gsc_seo_opportunities, \
 gsc_content_decay, ga4_landing_page_changes and report_site_ads_vs_organic. \
 gsc_branded_split separates people searching for the business by name from new \
-demand; gsc_ai_search shows links inside AI Overviews and AI Mode. If a \
+demand; gsc_ai_search shows links inside AI Overviews and AI Mode; gsc_index_audit \
+lists pages Google has not indexed, why, and the fix. If a \
 source fails, report_site_connections says which sign-in or API to fix.
 - Do not tell the user something is impossible until you have searched for it \
 with list_actions. You can see 12 tools; the platforms are covered in depth. If \

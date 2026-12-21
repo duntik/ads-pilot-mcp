@@ -9,6 +9,7 @@ step, so an assistant can give site and content advice, not just ad advice.
     gsc_seo_opportunities        page-2 queries, weak titles, pages competing for one query
     gsc_content_decay            pages that used to bring traffic and fade
     gsc_ai_search                links inside AI Overviews / AI Mode, and their share
+    gsc_index_audit              pages Google has not indexed, why, and the fix (tools/index_audit.py)
     gsc_branded_split            searches for the business by name vs new demand
     ga4_landing_page_changes     landing pages: visits and leads, period vs period
     report_site_ads_vs_organic   paid search terms vs organic rankings
@@ -725,6 +726,21 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
         add(2, "seo", f"Search clicks fell while the share of impressions inside AI answers rose "
                       f"({share_before}% -> {share_now}%) -- a hint, not proof, that AI answers take clicks",
             {"tool": "gsc_ai_search", "notes": ai.get("notes", [])})
+    indexing = None
+    try:
+        from tools import index_audit
+
+        if sp.get("site"):
+            indexing = index_audit.remembered(sp["site"])
+    except Exception as exc:
+        parts["indexing"] = _diagnose(exc)
+    if indexing and indexing["dropped_out_of_google"]:
+        add(1, "seo", f"{len(indexing['dropped_out_of_google'])} sitemap pages dropped out of Google's index",
+            {"tool": "gsc_index_audit", "pages": indexing["dropped_out_of_google"][:5]})
+    if indexing and indexing["not_indexed"]:
+        add(2, "seo", f"{indexing['not_indexed']} of {indexing['checked']} checked sitemap pages are not in "
+                      f"Google's index (as of {indexing['last_checked']})",
+            {"tool": "gsc_index_audit", "reasons": indexing["reasons"]})
     todo.sort(key=lambda t: t["priority"])
 
     errors = {k: v["error"] for k, v in parts.items() if isinstance(v, dict) and v.get("ok") is False}
@@ -733,6 +749,7 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
         "branded_vs_new_demand": {k: brand[k] for k in ("branded", "non_branded", "branded_share_of_clicks_pct", "notes")
                                   if k in brand} if brand.get("available") else None,
         "ai_answers": {"now": ai_now, "before": ai_before or None, "notes": ai.get("notes", [])} if ai_now else None,
+        "indexing": indexing or "Not checked yet: run gsc_index_audit.",
         "landing_totals": parts.get("landing_pages", {}).get("totals"),
         "top_winners": [m.get("page") for m in sp.get("winners", [])[:3]],
         "google_updates": [f"{u['name']} ({u['start']} to {u['end'] or 'ongoing'}, {u['timing']})"
@@ -774,6 +791,15 @@ def gsc_ai_search(days: int = 28, compare: str = "previous", site_url: str = "",
                   end_date: str = "", search_type: str = "web") -> dict:
     """[READ] Links to the site inside Google's AI answers (AI Overviews and AI Mode together): clicks, impressions, their share of all search traffic, now vs before, and which pages appear there. Data from 2026-05-18; Google gives no queries and no position. search_type: 'web' (default), 'webMultimodal' (Lens, Circle to Search) or 'discover'."""
     return ai_search(days, compare, site_url, limit, end_date, search_type)
+
+
+@_pilot_tool
+def gsc_index_audit(site_url: str = "", refresh_days: int = 7, seconds: int = 35, limit: int = 25,
+                    extra_urls: str = "") -> dict:
+    """[READ] Which pages Google has NOT indexed, why, and what to do. Checks every page in the sitemaps and every page Google showed in the last 90 days with the URL Inspection API; separates real problems from normal redirects and copies; shows pages that dropped out of or got into the index since earlier checks. Answers are remembered: when complete is false, call again to continue. refresh_days: re-ask about pages checked longer ago. seconds: time for this call (0 = only show remembered answers). extra_urls: more addresses, separated by spaces or commas, e.g. from a Search Console export."""
+    from tools.index_audit import index_audit
+
+    return index_audit(site_url, refresh_days, seconds, limit, extra_urls)
 
 
 @_pilot_tool
