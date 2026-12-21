@@ -8,6 +8,8 @@ step, so an assistant can give site and content advice, not just ad advice.
     gsc_traffic_changes          pages / queries that gained or lost search clicks
     gsc_seo_opportunities        page-2 queries, weak titles, pages competing for one query
     gsc_content_decay            pages that used to bring traffic and fade
+    gsc_ai_search                links inside AI Overviews / AI Mode, and their share
+    gsc_branded_split            searches for the business by name vs new demand
     ga4_landing_page_changes     landing pages: visits and leads, period vs period
     report_site_ads_vs_organic   paid search terms vs organic rankings
     report_site_connections      which Google connections work, and how to fix the rest
@@ -76,13 +78,18 @@ def _gsc():
     return svc, _resolve_site
 
 
-def _gsc_rows(svc, site: str, start: date, end: date, dims: list[str], limit: int = 5000) -> list[dict]:
+def _gsc_rows(svc, site: str, start: date, end: date, dims: list[str], limit: int = 5000,
+              search_type: str = "", scope: str = "") -> list[dict]:
     rows: list[dict] = []
     start_row = 0
     limit = max(1, min(int(limit), _MAX_ROWS))
     while True:
         body = {"startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": dims,
                 "rowLimit": min(limit - len(rows), _MAX_ROWS), "startRow": start_row}
+        if search_type:
+            body["type"] = search_type
+        if scope:
+            body["scope"] = scope
         batch = svc.searchanalytics().query(siteUrl=site, body=body).execute().get("rows", [])
         for r in batch:
             item = {dims[i]: r["keys"][i] for i in range(len(dims))}
@@ -496,6 +503,164 @@ def connections() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# AI answers (AI Overviews / AI Mode) and branded demand
+# ---------------------------------------------------------------------------
+
+# First day Google has each kind of data for.
+AI_DATA_START = date(2026, 5, 18)
+BRANDED_DATA_START = date(2026, 2, 21)
+_AI_SEARCH_TYPES = ("web", "webMultimodal", "discover")
+
+# Dated breaks in Google's own data (support.google.com/webmasters/answer/6211453).
+_AI_LOGGING_GAP = (date(2026, 11, 9), date(2026, 11, 11))
+_BRANDED_RELABEL = date(2026, 12, 5)
+
+
+def _sum(rows: list[dict]) -> dict:
+    clicks = sum(r["clicks"] for r in rows)
+    impressions = sum(r["impressions"] for r in rows)
+    return {"clicks": clicks, "impressions": impressions, "ctr": clicks / impressions if impressions else 0.0}
+
+
+def _share(part: float, whole: float) -> float | None:
+    return round(part / whole * 100, 1) if whole else None
+
+
+def _clamp(cs: date, ce: date, ps: date, pe: date, first: date, what: str) -> tuple[date, bool, list[str]]:
+    """(current start, previous period usable, notes) for data that begins on `first`."""
+    if ce < first:
+        raise ValueError(f"Google has {what} from {first.isoformat()} only; choose a later period.")
+    notes = []
+    if cs < first:
+        notes.append(f"The period starts on {first.isoformat()}, the first day Google has {what} for.")
+        cs = first
+    comparable = ps >= first
+    if not comparable:
+        notes.append(f"No comparison: the earlier period begins before {first.isoformat()}, "
+                     f"the first day Google has {what} for.")
+    return cs, comparable, notes
+
+
+def ai_search(days: int = 28, compare: str = "previous", site_url: str = "", limit: int = 15,
+              end_date: str = "", search_type: str = "web") -> dict:
+    kind = {t.lower(): t for t in _AI_SEARCH_TYPES}.get((search_type or "web").strip().lower())
+    if kind is None:
+        raise ValueError(f"search_type must be one of {', '.join(_AI_SEARCH_TYPES)}")
+    cs, ce, ps, pe = _periods(days, compare, end_date)
+    cs, comparable, notes = _clamp(cs, ce, ps, pe, AI_DATA_START, "AI answer data")
+    svc, resolve = _gsc()
+    site = _site(svc, resolve, site_url)
+
+    def period(a: date, b: date) -> tuple[dict, dict[str, dict], dict[str, dict]]:
+        every = _sum(_gsc_rows(svc, site, a, b, [], search_type=kind))
+        ai = _sum(_gsc_rows(svc, site, a, b, [], search_type=kind, scope="generativeAi"))
+        # AI numbers are part of the overall ones: subtract, never add.
+        rest = {k: max(0.0, every[k] - ai[k]) for k in ("clicks", "impressions")}
+        rest["ctr"] = rest["clicks"] / rest["impressions"] if rest["impressions"] else 0.0
+        fmt = lambda r: {"clicks": round(r["clicks"]), "impressions": round(r["impressions"]),  # noqa: E731
+                         "ctr": f"{r['ctr'] * 100:.1f}%"}
+        totals = {"all": fmt(every), "in_ai_answers": fmt(ai), "outside_ai_answers": fmt(rest),
+                  "ai_share_of_impressions_pct": _share(ai["impressions"], every["impressions"]),
+                  "ai_share_of_clicks_pct": _share(ai["clicks"], every["clicks"])}
+        if limit < 1 or not ai["impressions"]:
+            return totals, {}, {}
+        return (totals,
+                {r["page"]: r for r in _gsc_rows(svc, site, a, b, ["page"], search_type=kind, scope="generativeAi")},
+                {r["page"]: r for r in _gsc_rows(svc, site, a, b, ["page"], limit=_MAX_ROWS, search_type=kind)})
+
+    now, ai_now, all_now = period(cs, ce)
+    before, ai_before, all_before = period(ps, pe) if comparable else (None, {}, {})
+
+    pages = []
+    for page, r in ai_now.items():
+        item = {"page": page, "ai_impressions": round(r["impressions"]), "ai_clicks": round(r["clicks"]),
+                "ai_share_of_impressions_pct": _share(r["impressions"], all_now.get(page, _EMPTY)["impressions"]),
+                "all_clicks": round(all_now.get(page, _EMPTY)["clicks"])}
+        if comparable:
+            item["ai_impressions_before"] = round(ai_before.get(page, _EMPTY)["impressions"])
+            item["ai_clicks_before"] = round(ai_before.get(page, _EMPTY)["clicks"])
+            item["all_clicks_before"] = round(all_before.get(page, _EMPTY)["clicks"])
+        pages.append(item)
+    pages.sort(key=lambda p: -p["ai_impressions"])
+    gone = sorted((p for p in ai_before if p not in ai_now), key=lambda p: -ai_before[p]["impressions"])
+
+    if any(a <= _AI_LOGGING_GAP[1] and b >= _AI_LOGGING_GAP[0]
+           for a, b in [(cs, ce)] + ([(ps, pe)] if comparable else [])):
+        notes.append("Google logged too few AI impressions on 9-11 November 2026, so the AI share reads low for those days.")
+    if not now["in_ai_answers"]["impressions"]:
+        notes.append("Google reports no impressions inside AI answers for this period. That is an answer, not an error.")
+    result = {
+        "site": site, "search_type": kind, "current": _label(cs, ce),
+        "compared_with": _label(ps, pe) if comparable else None,
+        "now": now, "before": before,
+        "pages_in_ai_answers": pages[:max(0, limit)],
+        "no_longer_in_ai_answers": gone[:max(0, limit)],
+        "how_to_read": "in_ai_answers = links to this site inside AI Overviews and AI Mode together; it is already "
+                       "part of 'all', so never add the two. Google gives no search queries and no position here, "
+                       "and counts only AI answers that link to the site, so an AI answer without a link stays "
+                       "invisible. A rising AI share beside falling clicks is a hint, not proof, that AI answers "
+                       "take the clicks.",
+    }
+    if notes:
+        result["notes"] = notes
+    return result
+
+
+def branded_split(days: int = 28, compare: str = "previous", site_url: str = "", limit: int = 15,
+                  end_date: str = "") -> dict:
+    cs, ce, ps, pe = _periods(days, compare, end_date)
+    cs, comparable, notes = _clamp(cs, ce, ps, pe, BRANDED_DATA_START, "branded query data")
+    svc, resolve = _gsc()
+    site = _site(svc, resolve, site_url)
+    dim = "brandedClassification"
+
+    def totals(a: date, b: date) -> dict[str, dict]:
+        rows = {r[dim]: r for r in _gsc_rows(svc, site, a, b, [dim])}
+        return {name: rows[key] for name, key in (("branded", "BRANDED"), ("non_branded", "NON_BRANDED")) if key in rows}
+
+    now = totals(cs, ce)
+    if not now:
+        return {"site": site, "current": _label(cs, ce), "available": False, "notes": notes,
+                "how_to_read": "Google returned no branded / non-branded split. It classifies only whole-site "
+                               "properties with enough searches, so this means unknown, not zero."}
+    before = totals(ps, pe) if comparable else {}
+    result: dict[str, Any] = {"site": site, "current": _label(cs, ce),
+                              "compared_with": _label(ps, pe) if comparable else None, "available": True}
+    for name in ("branded", "non_branded"):
+        b, a = now.get(name, _EMPTY), before.get(name, _EMPTY)
+        entry = {"now": _fmt(b)}
+        if comparable:
+            entry.update(before=_fmt(a), clicks_change_pct=_pct(b["clicks"], a["clicks"]),
+                         impressions_change_pct=_pct(b["impressions"], a["impressions"]))
+        result[name] = entry
+    result["branded_share_of_clicks_pct"] = _share(now.get("branded", _EMPTY)["clicks"],
+                                                   sum(r["clicks"] for r in now.values()))
+
+    if comparable and limit > 0:
+        def pages(a: date, b: date) -> dict[str, dict]:
+            rows = _gsc_rows(svc, site, a, b, ["page", dim], limit=_MAX_ROWS)
+            return {r["page"]: r for r in rows if r[dim] == "NON_BRANDED"}
+
+        cur, prev = pages(cs, ce), pages(ps, pe)
+        moves = []
+        for page in set(cur) | set(prev):
+            b, a = cur.get(page, _EMPTY), prev.get(page, _EMPTY)
+            moves.append({"page": page, "clicks_before": round(a["clicks"]), "clicks_now": round(b["clicks"]),
+                          "change": round(b["clicks"] - a["clicks"])})
+        result["non_branded_winners"] = sorted((m for m in moves if m["change"] > 0), key=lambda m: -m["change"])[:limit]
+        result["non_branded_losers"] = sorted((m for m in moves if m["change"] < 0), key=lambda m: m["change"])[:limit]
+    if comparable and ps < _BRANDED_RELABEL <= ce:
+        notes.append("Google changed how it labels branded queries on 5 December 2026. Part of the change between "
+                     "these periods may be relabelling: read it together with total clicks.")
+    if notes:
+        result["notes"] = notes
+    result["how_to_read"] = ("branded = searches with the business name (people who already know it); non_branded = "
+                             "new demand, the part SEO work grows. The labels are Google's own and not perfect: "
+                             "one query can appear on both sides.")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Digest
 # ---------------------------------------------------------------------------
 
@@ -512,6 +677,8 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
     run("search_queries", lambda: traffic_changes("query", days, "previous", site_url, limit=8))
     run("opportunities", lambda: seo_opportunities(days, site_url, limit=8))
     run("content_decay", lambda: content_decay(12, site_url, limit=8))
+    run("branded_split", lambda: branded_split(days, "previous", site_url, limit=0))
+    run("ai_search", lambda: ai_search(days, "previous", site_url, limit=5))
     run("landing_pages", lambda: landing_page_changes(days, "previous", property_id, "all", limit=8))
     run("ads_vs_organic", lambda: ads_vs_organic(min(days, 30), customer_id, site_url, limit=8))
 
@@ -544,11 +711,28 @@ def digest(days: int = 28, site_url: str = "", property_id: str = "", customer_i
         names = ", ".join(u["name"] for u in ranking_updates[:3])
         add(1, "seo", f"Search clicks fell during a Google ranking update ({names}) -- compare the drop "
                       "with its dates before rewriting pages", ranking_updates[:3])
+    brand = parts.get("branded_split", {})
+    new_demand = brand.get("non_branded") or {}
+    brand_change = new_demand.get("clicks_change_pct")
+    if brand_change is not None and brand_change <= -15 and new_demand["before"]["clicks"] >= 20:
+        add(1, "seo", f"Non-branded search clicks fell {brand_change:.0f}% "
+                      f"({new_demand['before']['clicks']} -> {new_demand['now']['clicks']})",
+            {"tool": "gsc_branded_split", "notes": brand.get("notes", [])})
+    ai = parts.get("ai_search", {})
+    ai_now, ai_before = ai.get("now") or {}, ai.get("before") or {}
+    share_now, share_before = (x.get("ai_share_of_impressions_pct") for x in (ai_now, ai_before))
+    if None not in (share_now, share_before, change_pct) and change_pct < 0 and share_now - share_before >= 5:
+        add(2, "seo", f"Search clicks fell while the share of impressions inside AI answers rose "
+                      f"({share_before}% -> {share_now}%) -- a hint, not proof, that AI answers take clicks",
+            {"tool": "gsc_ai_search", "notes": ai.get("notes", [])})
     todo.sort(key=lambda t: t["priority"])
 
     errors = {k: v["error"] for k, v in parts.items() if isinstance(v, dict) and v.get("ok") is False}
     summary = {
         "search_clicks": sp.get("totals"),
+        "branded_vs_new_demand": {k: brand[k] for k in ("branded", "non_branded", "branded_share_of_clicks_pct", "notes")
+                                  if k in brand} if brand.get("available") else None,
+        "ai_answers": {"now": ai_now, "before": ai_before or None, "notes": ai.get("notes", [])} if ai_now else None,
         "landing_totals": parts.get("landing_pages", {}).get("totals"),
         "top_winners": [m.get("page") for m in sp.get("winners", [])[:3]],
         "google_updates": [f"{u['name']} ({u['start']} to {u['end'] or 'ongoing'}, {u['timing']})"
@@ -583,6 +767,20 @@ def gsc_content_decay(months: int = 12, site_url: str = "", min_peak_clicks: int
                       limit: int = 20) -> dict:
     """[READ] Pages that used to bring search visitors and now bring far fewer (peak 3 months vs last 3 complete months), plus pages that are rising. Monthly clicks per page included. Search Console keeps ~16 months."""
     return content_decay(months, site_url, min_peak_clicks, drop_pct, limit)
+
+
+@_pilot_tool
+def gsc_ai_search(days: int = 28, compare: str = "previous", site_url: str = "", limit: int = 15,
+                  end_date: str = "", search_type: str = "web") -> dict:
+    """[READ] Links to the site inside Google's AI answers (AI Overviews and AI Mode together): clicks, impressions, their share of all search traffic, now vs before, and which pages appear there. Data from 2026-05-18; Google gives no queries and no position. search_type: 'web' (default), 'webMultimodal' (Lens, Circle to Search) or 'discover'."""
+    return ai_search(days, compare, site_url, limit, end_date, search_type)
+
+
+@_pilot_tool
+def gsc_branded_split(days: int = 28, compare: str = "previous", site_url: str = "", limit: int = 15,
+                      end_date: str = "") -> dict:
+    """[READ] Search clicks split into branded (people searching for the business by name) and non-branded (new demand), using Google's own classification, now vs before, plus the pages that gained or lost non-branded clicks. Data from 2026-02-21."""
+    return branded_split(days, compare, site_url, limit, end_date)
 
 
 @_pilot_tool

@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from auth import current_user_ctx
 from mcp_instance import mcp
+from tools.money import money as _money
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers — re-used from existing tool modules
@@ -1228,7 +1229,7 @@ async def agency_account_health_audit(
             # metrics.impressions are prohibited in a SELECT from ad_group_criterion.
             qs_query = """
                 SELECT ad_group_criterion.quality_info.quality_score,
-                       metrics.impressions, metrics.cost_micros
+                       metrics.impressions, metrics.cost_micros, customer.currency_code
                 FROM keyword_view
                 WHERE ad_group_criterion.type = 'KEYWORD'
                   AND ad_group_criterion.status = 'ENABLED'
@@ -1237,7 +1238,9 @@ async def agency_account_health_audit(
             qs_resp = ga_service.search(customer_id=google_ads_customer_id.replace("-", ""), query=qs_query)
             qs_scores = []
             low_qs_spend = 0.0
+            currency = ""
             for row in qs_resp:
+                currency = currency or row.customer.currency_code
                 qs = row.ad_group_criterion.quality_info.quality_score
                 if qs:
                     qs_scores.append(qs)
@@ -1249,11 +1252,12 @@ async def agency_account_health_audit(
             if avg_qs < 6:
                 audit["issues"].append(f"Google Ads avg Quality Score is {avg_qs}/10 — below 6 hurts ad rank and CPCs")
             if low_qs_spend > 50:
-                audit["quick_wins"].append(f"${low_qs_spend:.0f}/mo spent on keywords with QS < 5 — rewrite their ads and landing pages")
+                audit["quick_wins"].append(f"{_money(low_qs_spend, currency)}/mo spent on keywords with QS < 5 — rewrite their ads and landing pages")
 
             # Budget pacing / waste check
             search_terms_query = """
-                SELECT search_term_view.search_term, metrics.cost_micros, metrics.conversions
+                SELECT search_term_view.search_term, metrics.cost_micros, metrics.conversions,
+                       customer.currency_code
                 FROM search_term_view
                 WHERE segments.date DURING LAST_30_DAYS
                   AND metrics.conversions = 0
@@ -1265,12 +1269,13 @@ async def agency_account_health_audit(
             wasted_terms = []
             total_wasted = 0.0
             for row in st_resp:
+                currency = currency or row.customer.currency_code
                 spend = row.metrics.cost_micros / 1_000_000
                 total_wasted += spend
                 wasted_terms.append({"term": row.search_term_view.search_term, "spend": round(spend, 2)})
             if total_wasted > 0:
                 audit["quick_wins"].append(
-                    f"${total_wasted:.0f} wasted on {len(wasted_terms)} zero-conversion search terms last 30 days — add as negatives"
+                    f"{_money(total_wasted, currency)} wasted on {len(wasted_terms)} zero-conversion search terms last 30 days — add as negatives"
                 )
             audit["scores"]["google_ads_search_term_relevance"] = max(0, 100 - int(len(wasted_terms) * 5))
 

@@ -655,7 +655,7 @@ def google_ads_update_target_roas(
             "success": True,
             "campaign_id": campaign_id,
             "new_target_roas": target_roas,
-            "note": f"Target: {target_roas * 100:.0f}% ROAS (${target_roas:.2f} revenue per $1 spend)",
+            "note": f"Target: {target_roas * 100:.0f}% ROAS ({target_roas:.2f} revenue per 1.00 spent, in the account currency)",
         })
     except Exception as e:
         return json.dumps({"error": str(e)})

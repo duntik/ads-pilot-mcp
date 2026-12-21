@@ -461,7 +461,7 @@ def gsc_compare_periods(
         site = _resolve_site(svc, site_url)
         dims = [d.strip() for d in dimensions.split(",") if d.strip()]
 
-        def _gsc_period(start, end):
+        def _gsc_period(start, end, dims):
             body: dict = {
                 "startDate": start, "endDate": end, "rowLimit": row_limit,
                 "orderBy": [{"fieldName": "clicks", "sortOrder": "DESCENDING"}],
@@ -470,7 +470,7 @@ def gsc_compare_periods(
                 body["dimensions"] = dims
             return svc.searchanalytics().query(siteUrl=site, body=body).execute().get("rows", [])
 
-        def _parse_rows(rows):
+        def _parse_rows(rows, dims=()):
             out = []
             for row in rows:
                 r = {}
@@ -480,19 +480,26 @@ def gsc_compare_periods(
                 out.append(r)
             return out
 
-        period1_rows = _parse_rows(_gsc_period(period1_start, period1_end))
-        period2_rows = _parse_rows(_gsc_period(period2_start, period2_end))
+        period1_rows = _parse_rows(_gsc_period(period1_start, period1_end, dims), dims)
+        period2_rows = _parse_rows(_gsc_period(period2_start, period2_end, dims), dims)
 
         def _total(rows, field):
             return sum(r.get(field, 0) for r in rows if isinstance(r.get(field, 0), (int, float)))
 
-        p1_clicks = _total(period1_rows, "clicks")
-        p2_clicks = _total(period2_rows, "clicks")
+        # Totals come from a query without dimensions. Summing the rows below
+        # only covers the first row_limit of them, and Google leaves rare
+        # queries out of the rows altogether.
+        total1 = _parse_rows(_gsc_period(period1_start, period1_end, [])) if dims else period1_rows
+        total2 = _parse_rows(_gsc_period(period2_start, period2_end, [])) if dims else period2_rows
+        p1_clicks = _total(total1, "clicks")
+        p2_clicks = _total(total2, "clicks")
         summary = {
-            "period1": {"date_range": f"{period1_start} to {period1_end}", "total_clicks": p1_clicks, "total_impressions": _total(period1_rows, "impressions")},
-            "period2": {"date_range": f"{period2_start} to {period2_end}", "total_clicks": p2_clicks, "total_impressions": _total(period2_rows, "impressions")},
-            "clicks_change_pct": round((p2_clicks - p1_clicks) / max(p1_clicks, 1) * 100, 1),
+            "period1": {"date_range": f"{period1_start} to {period1_end}", "total_clicks": p1_clicks, "total_impressions": _total(total1, "impressions")},
+            "period2": {"date_range": f"{period2_start} to {period2_end}", "total_clicks": p2_clicks, "total_impressions": _total(total2, "impressions")},
+            "clicks_change_pct": round((p2_clicks - p1_clicks) / p1_clicks * 100, 1) if p1_clicks else None,
         }
+        if dims:
+            summary["note"] = f"Totals cover the whole site; the rows are only the top {row_limit} of each period."
         return json.dumps({"site": site, "summary": summary, "period1_rows": period1_rows, "period2_rows": period2_rows})
     except Exception as e:
         return json.dumps({"error": str(e)})

@@ -24,6 +24,7 @@ from typing import Any
 
 from auth import current_user_ctx
 from mcp_instance import mcp
+from tools.money import money as _money
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1372,7 +1373,7 @@ async def report_campaign_health_check(
                 SELECT campaign.id, campaign.name,
                        metrics.cost_micros, metrics.clicks, metrics.impressions,
                        metrics.conversions, metrics.conversions_value,
-                       metrics.ctr, metrics.cost_per_conversion
+                       metrics.ctr, metrics.cost_per_conversion, customer.currency_code
                 FROM campaign
                 WHERE segments.date BETWEEN '{start}' AND '{end}'
                   AND campaign.status = 'ENABLED'
@@ -1393,7 +1394,7 @@ async def report_campaign_health_check(
                 severity = "warning"
 
                 if me.conversions == 0 and spend > 50:
-                    issues.append(f"No conversions despite ${spend:.0f} spend")
+                    issues.append(f"No conversions despite {_money(spend, r.customer.currency_code)} spend")
                     severity = "critical"
                 if me.ctr < avg_ctr * 0.5 and me.impressions > 500:
                     issues.append(f"CTR {round(me.ctr*100,2)}% is 50%+ below account avg {round(avg_ctr*100,2)}%")
@@ -1403,7 +1404,7 @@ async def report_campaign_health_check(
                 if me.conversions > 0 and me.cost_per_conversion > 0:
                     cpa = me.cost_per_conversion / 1_000_000
                     if cpa > 500:
-                        issues.append(f"Very high CPA: ${cpa:.0f}")
+                        issues.append(f"Very high CPA: {_money(cpa, r.customer.currency_code)}")
 
                 if issues:
                     out["google_ads_issues"].append({
@@ -1424,7 +1425,7 @@ async def report_campaign_health_check(
             resp = _meta_req(
                 f"{meta_ad_account_id}/insights",
                 {
-                    "fields": "campaign_name,campaign_id,spend,clicks,impressions,ctr,purchase_roas,frequency,actions",
+                    "fields": "campaign_name,campaign_id,spend,clicks,impressions,ctr,purchase_roas,frequency,actions,account_currency",
                     "time_range": json.dumps({"since": start, "until": end}),
                     "level": "campaign",
                     "limit": 50,
@@ -1452,7 +1453,7 @@ async def report_campaign_health_check(
                     issues.append(f"ROAS {round(roas,2)}x below breakeven — campaign is losing money")
                     severity = "critical"
                 if purchases == 0 and spend > 100:
-                    issues.append(f"No purchases despite ${spend:.0f} spend")
+                    issues.append(f"No purchases despite {_money(spend, c.get('account_currency', ''))} spend")
                     severity = "critical"
 
                 if issues:

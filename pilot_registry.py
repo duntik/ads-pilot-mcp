@@ -90,6 +90,8 @@ PILOT_SITE_ACTIONS: frozenset[str] = frozenset({
     "gsc_traffic_changes",
     "gsc_seo_opportunities",
     "gsc_content_decay",
+    "gsc_ai_search",
+    "gsc_branded_split",
     "ga4_landing_page_changes",
     "report_site_ads_vs_organic",
     "report_site_connections",
