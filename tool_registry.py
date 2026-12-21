@@ -92,6 +92,7 @@ _PREFIX_TO_CATEGORY: list[tuple[str, str]] = [
     ("gsc_seo_opportunities", "gsc_action"),
     ("gsc_content_decay", "gsc_action"),
     ("gsc_ai_search", "gsc_action"),
+    ("gsc_index_audit", "gsc_action"),
     ("gsc_branded_split", "gsc_action"),
     ("ga4_landing_page_changes", "ga4_action"),
     ("report_site_", "reports_action"),
