@@ -23,3 +23,10 @@ history (tools/google_updates.json) are adapted from open-gsc-mcp
 Copyright (c) 2026 Moein Saharkhiz, licensed under the MIT License. The update
 dates themselves come from Google's Search Status Dashboard
 (https://status.search.google.com).
+
+The AI search and branded split reports (tools/site_insights.py) follow the
+request rules and data caveats documented by Suganthans-GSC-MCP
+(https://github.com/Suganthan-Mohanadasan/Suganthans-GSC-MCP), licensed under
+the Apache License, Version 2.0, and mcp-gsc
+(https://github.com/AminForou/mcp-gsc), Copyright (c) 2025 Amin Foroutan,
+licensed under the MIT License.

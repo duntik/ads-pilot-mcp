@@ -1,5 +1,21 @@
 # Changelog
 
+## ads-pilot 1.4.0
+
+- `gsc_ai_search`: clicks and impressions inside AI Overviews and AI Mode, their
+  share of all search traffic, period against period, and the pages shown there
+  (Search Console API `scope=generativeAi`, data from 2026-05-18).
+- `gsc_branded_split`: branded vs non-branded search clicks by Google's own
+  classification, with the pages that gained or lost non-branded clicks.
+- `report_site_digest` includes both, and adds a fix-list item when non-branded
+  clicks fall or when clicks fall while the AI share rises.
+- A failed action says why again. mcp versions after 2.0 answer unexpected
+  exceptions with "Error executing tool" only; the slim server now passes the
+  reason on, with credential values removed (`tool_errors.py`).
+- `gsc_compare_periods` totals cover the whole site. With `dimensions` set they
+  used to add up only the rows shown (`row_limit`, 10 by default).
+- Audit and report texts name the account's currency instead of printing "$".
+
 ## ads-pilot 1.3.0
 
 - Negative keywords are checked against the account's own active keywords

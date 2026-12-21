@@ -39,6 +39,8 @@ Ads into plain findings with a likely reason and a next step:
 | `gsc_traffic_changes` | pages / queries that gained or lost search clicks (vs previous period or last year) and why: ranking fell, demand changed, CTR changed |
 | `gsc_seo_opportunities` | page-two queries (with the extra clicks top 3 would bring), results shown high but rarely clicked, pages competing for one query |
 | `gsc_content_decay` | pages that used to bring traffic and fade, and pages that rise |
+| `gsc_branded_split` | searches for the business by name vs new demand, and the pages that gained or lost new demand |
+| `gsc_ai_search` | clicks and impressions inside AI Overviews / AI Mode, their share, and the pages shown there |
 | `ga4_landing_page_changes` | visits and leads per landing page, pages with visits but no leads |
 | `report_site_ads_vs_organic` | paid terms already top 3 organically, converting ad terms with no strong organic page, terms spending without leads |
 | `report_site_connections` | which Google sign-ins work, and how to fix the rest |

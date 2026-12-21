@@ -8,12 +8,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from mcp import MCPError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from auth import current_user_ctx
 from mcp_instance import build_mcp, mcp_event_properties, posthog_client
 import mcp_server  # noqa: F401 - ensure full tool registry is populated for slim imports
 from permissions import WRITE_TOOLS, _looks_like_write_tool
+from tool_errors import explain
 from tool_registry import _get_registry, dispatch, get_categories, list_actions
 
 
@@ -80,7 +83,9 @@ RULES THAT MATTER
 reports_action(action="report_site_digest"). It ranks pages and queries that \
 gained or lost Google traffic, fading content, SEO quick wins and pages with \
 visits but no leads. Drill in with gsc_traffic_changes, gsc_seo_opportunities, \
-gsc_content_decay, ga4_landing_page_changes and report_site_ads_vs_organic. If a \
+gsc_content_decay, ga4_landing_page_changes and report_site_ads_vs_organic. \
+gsc_branded_split separates people searching for the business by name from new \
+demand; gsc_ai_search shows links inside AI Overviews and AI Mode. If a \
 source fails, report_site_connections says which sign-in or API to fix.
 - Do not tell the user something is impossible until you have searched for it \
 with list_actions. You can see 12 tools; the platforms are covered in depth. If \
@@ -212,7 +217,10 @@ def slim_list_actions(
     limit: int = 200,
     offset: int = 0,
 ) -> dict[str, Any]:
-    return list_actions(category, search, limit, offset)
+    try:
+        return list_actions(category, search, limit, offset)
+    except Exception as exc:
+        raise ToolError(explain("list_actions", exc)) from exc
 
 
 # media_upload_result is registered here as well as on the full surface. It is
@@ -262,7 +270,13 @@ def _register_category_tools() -> None:
                         int(payload.get("limit", 200) or 200),
                         int(payload.get("offset", 0) or 0),
                     )
-                result = await dispatch(bound_category, action, payload)
+                try:
+                    result = await dispatch(bound_category, action, payload)
+                except MCPError:
+                    raise  # a protocol error, not a failed action
+                except Exception as exc:
+                    # A plain exception would reach the client without its reason.
+                    raise ToolError(explain(action, exc)) from exc
                 return _serialize_tool_result(result)
 
             return category_tool
